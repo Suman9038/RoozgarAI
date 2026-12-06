@@ -1,0 +1,32 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+.venv/
+.env.*
+*.sqlite3
+*.db
+.idea/
+.vscode/
+
+.agents
+.claude
+
+
+# python = "^3.12"
+# fastapi = "^0.111.0"
+# uvicorn = "^0.29.0"
+# pydantic = "^2.7.1"
+# openai = "^1.97.1"
+# mangum = "^0.19.0"
+# moviepy = "^2.2.1"
+# python-docx = "^1.2.0"
+# requests = "^2.32.5"
+# pypdf2 = "^3.0.1"
+# boto3 = "^1.40.24"
+# beautifulsoup4 = "^4.13.5"
+# aiohttp = "^3.12.15"
+# brotli = "^1.1.0"
+# seleniumbase = "^4.41.5"
+# facebook-business = "^23.0.1"
