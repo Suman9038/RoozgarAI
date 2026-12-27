@@ -1,0 +1,55 @@
+{% extends "base_email.html" %}
+
+{% block title %}Welcome to Roozgar AI{% endblock %}
+{% block preheader %}Your email is verified — your Roozgar AI recruiter workspace is ready.{% endblock %}
+{% block accent_color %}#059669{% endblock %}
+{% block badge_bg %}#ECFDF5{% endblock %}
+{% block badge_color %}#047857{% endblock %}
+{% block status_tag %}ACCOUNT ACTIVE{% endblock %}
+
+{% block content %}
+  <h1 style="margin: 0 0 14px 0; font-size: 22px; line-height: 1.3; font-weight: 700; color: #0F172A; letter-spacing: -0.02em;">
+    Welcome aboard, {{ username }}
+  </h1>
+
+  <p style="margin: 0 0 22px 0; font-size: 16px; line-height: 1.6; color: #475569;">
+    Your Roozgar AI account is now verified and active. Here is what you can set up next inside your recruiter workspace:
+  </p>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 22px;">
+    <tr>
+      <td style="padding: 16px 18px; border-bottom: 1px solid #F1F5F9;">
+        <p style="margin: 0 0 3px 0; font-size: 14px; font-weight: 700; color: #0F172A;">
+          1. Create or join a company workspace
+        </p>
+        <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #475569;">
+          Add your company website URL and invite HR managers or recruiters with role-based access.
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 16px 18px; border-bottom: 1px solid #F1F5F9;">
+        <p style="margin: 0 0 3px 0; font-size: 14px; font-weight: 700; color: #0F172A;">
+          2. Draft JDs via chat or PDF/DOCX upload
+        </p>
+        <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #475569;">
+          Generate Modern Tech, Corporate Formal, or Startup Story job descriptions with knockout screening criteria.
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding: 16px 18px;">
+        <p style="margin: 0 0 3px 0; font-size: 14px; font-weight: 700; color: #0F172A;">
+          3. Generate branded 1200x630 hiring banners
+        </p>
+        <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #475569;">
+          Automatically pull brand colors and logos to export ready-to-share job cards and Schema.org JSON-LD.
+        </p>
+      </td>
+    </tr>
+  </table>
+
+  <p style="margin: 0; font-size: 14px; line-height: 1.5; color: #64748B;">
+    Need help getting started? Reach out to your workspace administrator at any time.
+  </p>
+{% endblock %}

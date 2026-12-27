@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="x-apple-disable-message-reformatting" />
+  <title>{% block title %}Roozgar AI{% endblock %}</title>
+  <style>
+    @media only screen and (max-width: 600px) {
+      .email-container { width: 100% !important; }
+      .email-pad { padding: 28px 20px !important; }
+      .email-cta { display: block !important; width: 100% !important; text-align: center !important; box-sizing: border-box !important; }
+    }
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #F4F5F7; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #0F172A; -webkit-font-smoothing: antialiased;">
+  <!-- Hidden inbox preheader -->
+  <div style="display: none; max-height: 0; overflow: hidden; mso-hide: all; font-size: 1px; line-height: 1px; color: #F4F5F7;">
+    {% block preheader %}{% endblock %}
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color: #F4F5F7; padding: 36px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" class="email-container" width="580" cellpadding="0" cellspacing="0" border="0" style="max-width: 580px; width: 100%; background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; overflow: hidden;">
+          <!-- Top accent rule -->
+          <tr>
+            <td style="height: 4px; background-color: {% block accent_color %}#1D4ED8{% endblock %}; font-size: 0; line-height: 0;">&nbsp;</td>
+          </tr>
+
+          <!-- Masthead -->
+          <tr>
+            <td class="email-pad" style="padding: 26px 36px 20px 36px; border-bottom: 1px solid #F1F5F9;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                <tr>
+                  <td align="left" valign="middle">
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                      <tr>
+                        <td style="width: 30px; height: 30px; background-color: #0F172A; border-radius: 6px; text-align: center; vertical-align: middle; font-size: 15px; font-weight: 700; color: #FFFFFF; letter-spacing: -0.02em;">
+                          R
+                        </td>
+                        <td style="padding-left: 10px; font-size: 15px; font-weight: 700; color: #0F172A; letter-spacing: -0.01em;">
+                          Roozgar AI
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                  <td align="right" valign="middle">
+                    <span style="display: inline-block; padding: 4px 10px; background-color: {% block badge_bg %}#EFF6FF{% endblock %}; color: {% block badge_color %}#1D4ED8{% endblock %}; border-radius: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;">
+                      {% block status_tag %}NOTIFICATION{% endblock %}
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Main Content -->
+          <tr>
+            <td class="email-pad" style="padding: 32px 36px 36px 36px;">
+              {% block content %}{% endblock %}
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding: 20px 36px; background-color: #F8FAFC; border-top: 1px solid #E2E8F0;">
+              <p style="margin: 0 0 6px 0; font-size: 12px; line-height: 1.5; color: #475569;">
+                Sent by <strong>Roozgar AI</strong> &middot; AI Recruiter Workspace
+              </p>
+              <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #64748B;">
+                {% block footer_note %}This is an automated security notification. Replies to this address are not monitored.{% endblock %}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
