@@ -12,6 +12,9 @@ __pycache__/
 
 .agents
 .claude
+archive
+logs
+models
 
 
 # python = "^3.12"

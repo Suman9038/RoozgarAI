@@ -4,11 +4,12 @@ from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 
 from app.core.config import settings
 from app.core.logger import logger
 
-# shortcut: static provider order (Groq -> Ollama -> Gemini); when to upgrade: dynamic latency/health-check routing if free tiers saturate.
+# shortcut: static provider order (Groq -> Ollama -> hf -> Gemini); when to upgrade: dynamic latency/health-check routing if free tiers saturate.
 
 
 def get_groq_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optional[ChatGroq]:
@@ -29,6 +30,8 @@ def get_ollama_llm(model: Optional[str] = None, temperature: float = 0.7) -> Cha
         model=model or settings.OLLAMA_MODEL,
         base_url=settings.OLLAMA_BASE_URL,
         temperature=temperature,
+        num_gpu=-1, 
+        num_thread=2,
     )
 
 
@@ -40,6 +43,15 @@ def get_gemini_llm(model: Optional[str] = None, temperature: float = 0.7) -> Opt
     return ChatGoogleGenerativeAI(
         model=model or settings.GEMINI_MODELS,
         google_api_key=api_key,
+        temperature=temperature,
+    )
+
+def get_hf_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optional[ChatOpenAI]:
+    """Returns ChatOpenAI if API key is configured, else None."""
+    return ChatOpenAI(
+        base_url=settings.HF_BASE_URL,
+        api_key="not-needed",
+        model=model or settings.HF_MODELS,
         temperature=temperature,
     )
 
@@ -56,11 +68,15 @@ def get_llm_with_fallback(temperature: float = 0.7) -> Runnable:
     if groq:
         providers.append(groq)
 
-    # Priority 2: Ollama (local zero-cost fallback)
+    # Priority 2: hf (high rate-limit cloud fallback)
+    hf= get_hf_llm(temperature=temperature)
+    providers.append(hf)
+
+    # Priority 3: Ollama (local zero-cost fallback)
     ollama = get_ollama_llm(temperature=temperature)
     providers.append(ollama)
 
-    # Priority 3: Gemini (high rate-limit cloud fallback)
+    # Priority 4: Gemini (high rate-limit cloud fallback)
     gemini = get_gemini_llm(temperature=temperature)
     if gemini:
         providers.append(gemini)
@@ -93,6 +109,7 @@ def get_fast_llm() -> Runnable:
 class LLMModels:
     """Class wrapper providing static access to individual models and the fallback chain."""
     get_groq_llm = staticmethod(get_groq_llm)
+    get_hf_llm = staticmethod(get_hf_llm)
     get_ollama_llm = staticmethod(get_ollama_llm)
     get_gemini_llm = staticmethod(get_gemini_llm)
     get_llm = staticmethod(get_llm)
