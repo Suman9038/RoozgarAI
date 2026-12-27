@@ -81,3 +81,17 @@ class SenderEnum(str, Enum):
     USER = "USER"
     ASSISTANT = "ASSISTANT"
     SYSTEM = "SYSTEM"
+
+
+class BrandingChoiceEnum(str, Enum):
+    SCRAPE = "SCRAPE"
+    UPLOAD = "UPLOAD"
+    SKIP = "SKIP"
+
+
+class QuestionTypeEnum(str, Enum):
+    # Lowercase values preserve backward compatibility with existing question_type="boolean" payloads.
+    BOOLEAN = "boolean"
+    TEXT = "text"
+    SINGLE_CHOICE = "single_choice"
+    MULTIPLE_CHOICE = "multiple_choice"

@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.schemas.base_schema import BaseResponseSchema
+from app.schemas.enums import BrandingChoiceEnum
 
 
 class BrandPalette(BaseModel):
@@ -24,11 +25,40 @@ class BrandDetails(BaseModel):
 
 
 class BannerStyleOptions(BaseModel):
-    primary_color: str = "#2563EB"
-    font_family: str = "Arial"
+    primary_color: str | None = Field(
+        default=None,
+        pattern=r"^#[0-9A-Fa-f]{6}$",
+        description="Resolved #RRGGBB brand accent hex color (convert any color name before passing).",
+    )
+    font_family: str | None = None
     layout_style: str = "modern_bold"
     show_salary_pill: bool = True
     show_logo: bool = True
+
+
+class BannerToolInput(BaseModel):
+    """Structured tool contract for the autonomous LangGraph banner_node agent."""
+
+    branding_mode: BrandingChoiceEnum = Field(
+        default=BrandingChoiceEnum.SKIP,
+        description="SCRAPE (company URL), UPLOAD (user logo), or SKIP (smart random defaults).",
+    )
+    brand_color_hex: str | None = Field(
+        default=None,
+        pattern=r"^#[0-9A-Fa-f]{6}$",
+        description=(
+            "Convert any color name the recruiter asks for (e.g. 'Google blue' -> '#4285F4', "
+            "'warm coral' -> '#FF6F61') into #RRGGBB. Leave null for a random accent color."
+        ),
+    )
+    font_family: str | None = Field(
+        default=None,
+        description="Requested Google Font family name (e.g. 'Inter', 'Poppins', 'Space Grotesk', 'DM Sans').",
+    )
+    regenerate_scene: bool = Field(
+        default=False,
+        description="True only when job role/location changed or user explicitly asked for a new background image.",
+    )
 
 
 class BannerResponse(BaseResponseSchema):
@@ -36,8 +66,13 @@ class BannerResponse(BaseResponseSchema):
     job_id: UUID | None = None
     banner_url: str
     local_path: str
-    primary_brand_color: str = "#2563EB"
-    font_family: str = "Arial"
+    social_image_url: str | None = None
+    social_file_id: str | None = None
+    social_scene_prompt: str | None = None
+    primary_brand_color: str
+    font_family: str
+    font_notice: str | None = None
+    color_notice: str | None = None
     layout_style: str = "modern_bold"
     width: int = 1200
     height: int = 630
