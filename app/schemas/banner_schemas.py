@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -53,7 +54,19 @@ class BannerToolInput(BaseModel):
     )
     font_family: str | None = Field(
         default=None,
+        max_length=50,
         description="Requested Google Font family name (e.g. 'Inter', 'Poppins', 'Space Grotesk', 'DM Sans').",
+    )
+    logo_source: Literal["upload", "scrape"] | None = Field(
+        default=None,
+        description=(
+            "Explicit logo choice when switching sources: 'upload' to keep/use the uploaded logo, "
+            "or 'scrape' to switch to the scraped website logo URL. Leave null to keep current source."
+        ),
+    )
+    use_random_color: bool = Field(
+        default=False,
+        description="True only when the recruiter explicitly asks to drop the scraped/previous color and pick a random accent.",
     )
     regenerate_scene: bool = Field(
         default=False,

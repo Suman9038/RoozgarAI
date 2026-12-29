@@ -110,24 +110,61 @@ def optimize_for_storage(filename: str, content: bytes) -> tuple[bytes, str, str
     raise UnsupportedFileType(f"Unsupported extension '{ext or 'none'}' for storage.")
 
 
+_SECONDARY_CATEGORIES: frozenset[str] = frozenset({"docs", "logos"})
+_SECONDARY_PREFIXES: tuple[str, ...] = ("docs_", "logos_")
+
+
+@dataclass(frozen=True)
+class _BucketTarget:
+    endpoint: str
+    project_id: str
+    api_key: str
+    bucket_id: str
+
+
 class AppwriteStorageService:
-    """Async wrapper over the official Appwrite Python SDK Storage client."""
+    """Async wrapper over Appwrite Storage supporting dual-project routing (banners/social vs docs/logos)."""
 
     def __init__(self) -> None:
-        self.endpoint = settings.APPWRITE_ENDPOINT.rstrip("/")
-        self.project_id = settings.APPWRITE_PROJECT_ID
-        self.api_key = settings.APPWRITE_API_KEY
-        self.bucket_id = settings.APPWRITE_BUCKET_ID
+        self._primary = _BucketTarget(
+            endpoint=settings.APPWRITE_ENDPOINT.rstrip("/"),
+            project_id=settings.APPWRITE_PROJECT_ID,
+            api_key=settings.APPWRITE_API_KEY,
+            bucket_id=settings.APPWRITE_BUCKET_ID,
+        )
+        sec_vals = (
+            settings.APPWRITE_ENDPOINT_2.strip().rstrip("/"),
+            settings.APPWRITE_PROJECT_ID_2.strip(),
+            settings.APPWRITE_API_KEY_2.strip(),
+            settings.APPWRITE_BUCKET_ID_2.strip(),
+        )
+        if any(sec_vals) and not all(sec_vals):
+            raise StorageError(
+                "Incomplete secondary Appwrite config: set all of APPWRITE_PROJECT_ID_2, "
+                "APPWRITE_ENDPOINT_2, APPWRITE_API_KEY_2, and APPWRITE_BUCKET_ID_2."
+            )
+        self._secondary: _BucketTarget | None = _BucketTarget(*sec_vals) if all(sec_vals) else None
 
-    def _get_storage(self) -> Storage:
+    def _target_for_category(self, category: StorageCategory) -> _BucketTarget:
+        if category in _SECONDARY_CATEGORIES and self._secondary is not None:
+            return self._secondary
+        return self._primary
+
+    def _target_for_file_id(self, file_id: str) -> _BucketTarget:
+        if file_id.startswith(_SECONDARY_PREFIXES) and self._secondary is not None:
+            return self._secondary
+        return self._primary
+
+    def _get_storage(self, target: _BucketTarget) -> Storage:
         client = Client()
-        client.set_endpoint(self.endpoint)
-        client.set_project(self.project_id)
-        client.set_key(self.api_key)
+        client.set_endpoint(target.endpoint)
+        client.set_project(target.project_id)
+        client.set_key(target.api_key)
         return Storage(client)
 
     def build_view_url(self, file_id: str) -> str:
-        return f"{self.endpoint}/storage/buckets/{self.bucket_id}/files/{file_id}/view?project={self.project_id}"
+        target = self._target_for_file_id(file_id)
+        return f"{target.endpoint}/storage/buckets/{target.bucket_id}/files/{file_id}/view?project={target.project_id}"
 
     def _upload_sync(
         self,
@@ -137,9 +174,10 @@ class AppwriteStorageService:
         mime_type: str,
         category: StorageCategory,
     ) -> str:
+        target = self._target_for_category(category)
         try:
-            created = self._get_storage().create_file(
-                bucket_id=self.bucket_id,
+            created = self._get_storage(target).create_file(
+                bucket_id=target.bucket_id,
                 file_id=file_id,
                 file=InputFile.from_bytes(optimized, stored_name, mime_type),
                 folder=category,
@@ -155,7 +193,7 @@ class AppwriteStorageService:
         content: bytes,
         category: StorageCategory = "docs",
     ) -> StoredFile:
-        """Compress payload into compact format and upload to the single Appwrite bucket."""
+        """Compress payload into compact format and upload to the category's Appwrite bucket."""
         optimized, final_ext, mime_type = await asyncio.to_thread(optimize_for_storage, filename, content)
 
         file_id = f"{category}_{uuid.uuid4().hex[:20]}"
@@ -175,8 +213,9 @@ class AppwriteStorageService:
         )
 
     def _download_sync(self, file_id: str) -> bytes:
+        target = self._target_for_file_id(file_id)
         try:
-            return self._get_storage().get_file_view(bucket_id=self.bucket_id, file_id=file_id)
+            return self._get_storage(target).get_file_view(bucket_id=target.bucket_id, file_id=file_id)
         except AppwriteException as exc:
             logger.error(f"Appwrite download failed for {file_id} ({exc.code}): {exc.message}")
             raise StorageError(f"Failed to fetch file '{file_id}': {exc.message}") from exc
@@ -185,8 +224,9 @@ class AppwriteStorageService:
         return await asyncio.to_thread(self._download_sync, file_id)
 
     def _delete_sync(self, file_id: str) -> None:
+        target = self._target_for_file_id(file_id)
         try:
-            self._get_storage().delete_file(bucket_id=self.bucket_id, file_id=file_id)
+            self._get_storage(target).delete_file(bucket_id=target.bucket_id, file_id=file_id)
         except AppwriteException as exc:
             if exc.code == 404:
                 return

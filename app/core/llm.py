@@ -9,10 +9,10 @@ from langchain_openai import ChatOpenAI
 from app.core.config import settings
 from app.core.logger import logger
 
-# shortcut: static provider order (Groq -> Ollama -> hf -> Gemini); when to upgrade: dynamic latency/health-check routing if free tiers saturate.
+# shortcut: static provider order (Groq -> Gemini -> Ollama -> HF); when to upgrade: dynamic latency/health-check routing if free tiers saturate.
 
 
-def get_groq_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optional[ChatGroq]:
+def get_groq_llm(model: Optional[str] = None, temperature: float = 0.7, timeout: float = 15.0) -> Optional[ChatGroq]:
     """Returns ChatGroq if API key is configured, else None."""
     api_key = settings.GROQ_API_KEY
     if not api_key:
@@ -21,21 +21,23 @@ def get_groq_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optio
         model=model or settings.GROQ_MODELS,
         groq_api_key=api_key,
         temperature=temperature,
+        timeout=timeout,
     )
 
 
-def get_ollama_llm(model: Optional[str] = None, temperature: float = 0.7) -> ChatOllama:
+def get_ollama_llm(model: Optional[str] = None, temperature: float = 0.7, timeout: float = 15.0) -> ChatOllama:
     """Returns local ChatOllama instance (runs on localhost, no API key required)."""
     return ChatOllama(
         model=model or settings.OLLAMA_MODEL,
         base_url=settings.OLLAMA_BASE_URL,
         temperature=temperature,
-        num_gpu=-1, 
+        num_gpu=-1,
         num_thread=2,
+        client_kwargs={"timeout": timeout},
     )
 
 
-def get_gemini_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optional[ChatGoogleGenerativeAI]:
+def get_gemini_llm(model: Optional[str] = None, temperature: float = 0.7, timeout: float = 15.0) -> Optional[ChatGoogleGenerativeAI]:
     """Returns ChatGoogleGenerativeAI if API key is configured, else None."""
     api_key = settings.GEMINI_API_KEY
     if not api_key:
@@ -44,42 +46,47 @@ def get_gemini_llm(model: Optional[str] = None, temperature: float = 0.7) -> Opt
         model=model or settings.GEMINI_MODELS,
         google_api_key=api_key,
         temperature=temperature,
+        timeout=timeout,
     )
 
-def get_hf_llm(model: Optional[str] = None, temperature: float = 0.7) -> Optional[ChatOpenAI]:
-    """Returns ChatOpenAI if API key is configured, else None."""
+
+def get_hf_llm(model: Optional[str] = None, temperature: float = 0.7, timeout: float = 10.0) -> Optional[ChatOpenAI]:
+    """Returns local OpenAI-compatible HuggingFace server client."""
     return ChatOpenAI(
         base_url=settings.HF_BASE_URL,
         api_key="not-needed",
         model=model or settings.HF_MODELS,
         temperature=temperature,
+        timeout=timeout,
+        max_retries=0,
     )
 
 
-def get_llm_with_fallback(temperature: float = 0.7) -> Runnable:
+def get_llm_with_fallback(temperature: float = 0.7, timeout: float = 15.0) -> Runnable:
     """
-    Creates LangChain Runnable with fallback order: Groq -> Ollama -> Gemini.
-    Uses LangChain native .with_fallbacks().
+    Creates LangChain Runnable with cloud-first fallback order: Groq -> Gemini -> Ollama -> HF.
+    Local llama_cpp (HF) stays last because it rejects strict response_format='json_schema' requests.
     """
     providers = []
 
     # Priority 1: Groq (ultra fast cloud)
-    groq = get_groq_llm(temperature=temperature)
+    groq = get_groq_llm(temperature=temperature, timeout=timeout)
     if groq:
         providers.append(groq)
 
-    # Priority 2: hf (high rate-limit cloud fallback)
-    hf= get_hf_llm(temperature=temperature)
-    providers.append(hf)
-
-    # Priority 3: Ollama (local zero-cost fallback)
-    ollama = get_ollama_llm(temperature=temperature)
-    providers.append(ollama)
-
-    # Priority 4: Gemini (high rate-limit cloud fallback)
-    gemini = get_gemini_llm(temperature=temperature)
+    # Priority 2: Gemini (fast cloud fallback supporting structured JSON schema)
+    gemini = get_gemini_llm(temperature=temperature, timeout=timeout)
     if gemini:
         providers.append(gemini)
+
+    # Priority 3: Ollama (local zero-cost fallback)
+    ollama = get_ollama_llm(temperature=temperature, timeout=timeout)
+    providers.append(ollama)
+
+    # Priority 4: HF local llama_cpp (mainly for greetings; no json_schema support)
+    hf = get_hf_llm(temperature=temperature, timeout=timeout)
+    if hf:
+        providers.append(hf)
 
     if not providers:
         raise ValueError("No LLM provider configured.")
@@ -96,14 +103,14 @@ def get_llm_with_fallback(temperature: float = 0.7) -> Runnable:
 
 @lru_cache(maxsize=1)
 def get_llm() -> Runnable:
-    """Cached singleton for default conversational LLM (temp 0.7)."""
-    return get_llm_with_fallback(temperature=0.7)
+    """Cached singleton for heavy JD synthesis (temp 0.7, 40s timeout for 3-format output)."""
+    return get_llm_with_fallback(temperature=0.7, timeout=40.0)
 
 
 @lru_cache(maxsize=1)
 def get_fast_llm() -> Runnable:
-    """Cached low-temperature LLM for routing and slot extraction or intent detection (temp 0.1)."""
-    return get_llm_with_fallback(temperature=0.1)
+    """Cached low-temperature LLM for routing, slot extraction, and edits (temp 0.1, 15s timeout)."""
+    return get_llm_with_fallback(temperature=0.1, timeout=15.0)
 
 
 class LLMModels:

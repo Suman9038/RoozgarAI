@@ -5,7 +5,7 @@
 **Skills Applied**: `ponytail-review`, `langgraph`, `langchain-architecture`, `brand-guidelines`, `senior-architect`, `brainstorming`  
 **Related Docs**: [backend-production-implementation-plan.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/backend-production-implementation-plan.md) | [phase-3-4-scraper-tool-guide.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-3-4-scraper-tool-guide.md) | [banner-service-hinglish-guide.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/banner-service-hinglish-guide.md)
 
-> **Status**: **Reviewed & Hardened Blueprint** (NO Python code written yet). `ponytail-review` + `langgraph` + `brand-guidelines` audit ke saare bugs fix kar diye gaye hain aur **HITL vs Normal Chat** ka exact map niche locked hai.
+> **Status**: **Implemented & Tested (`28/28` unit tests passing with `LANGGRAPH_STRICT_MSGPACK=true` & `-W error::DeprecationWarning`)**. Saare implemented files ka complete Hinglish explanation aur `/ponytail-review` report niche **Section 11** me hai.
 
 ---
 
@@ -524,4 +524,64 @@ BANNER_BOUND_TOOLS = [scrape_company_branding_tool, prepare_banner_config_schema
 | **10** | **4 Lean Safety Rules** | `merge_dict` clear/reset, Python + Pydantic validation, tenant-scoped `thread_id`, atomic `ON CONFLICT` upsert | Prevents ghost values, LLM skips, cross-tenant leaks, and double-click `500`s (~25 lines, 0 new deps) |
 
 > **Ponytail Note**: Sirf [phase-4-langgraph-architecture-guide.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-langgraph-architecture-guide.md) review karke update ki hai — koi Python code modify nahi kiya. Implement karne se pehle `poetry add scrapling langgraph-checkpoint-postgres "psycopg[binary]"` aur `.env` Gemini model fix pending hain.
+
+---
+
+## 11. Implemented Code — Complete Hinglish Walkthrough
+
+### Files Created / Modified
+| File | Role |
+| :--- | :--- |
+| [config.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/core/config.py) | `USE_LOCAL_HF_GREETING: bool = True` toggle (cloud deploy me `False` karke local HF skip kar sakte ho). |
+| [llm.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/core/llm.py) | Saare providers (`Groq`, `HF`, `Ollama`, `Gemini`) par explicit `timeout` add kiya (`max_retries=0` on local HF). |
+| [chat_schemas.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/schemas/chat_schemas.py) | `PreviewPanel(mode: "none" \| "jd" \| "banner", payload)` + `social_image_url`, `export_bundle`, `awaiting_checkpoint`, `notices` add kiye. |
+| [state.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/state.py) | `ConversationalJobState`, `merge_dict()` (explicit reset & delete), aur `build_thread_id(company_id, conversation_id)`. |
+| [prompts.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/prompts.py) | 6 token-lean system prompts (`<user_input>`/`<document_text>` delimiters anti-injection, strict enum & knockout rules, Plain Speech tone). |
+| [tools.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/tools.py) | `scrape_company_branding_tool` (`ToolNode`) + schema-only `prepare_banner_config_schema` (`-1` LLM call!). |
+| [nodes.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/nodes.py) | Saare 12 graph nodes + tenant guard + 0-LLM keyword fast-paths + stale-banner sync + Appwrite cleanup + atomic DB upsert. |
+| [workflow.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/workflow.py) | `build_recruiter_graph()`, `get_postgres_checkpoint_dsn()`, `create_postgres_checkpointer()`, aur `build_preview_panel()`. |
+| [test_phase4_graph.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/tests/test_phase4_graph.py) | 5 comprehensive async tests covering full HITL lifecycle, backward edit, stale reset, scrape loop cap, HF greeting, and tenant isolation. |
+
+### Module-by-Module Simple Hinglish Explanation
+
+1. **`state.py` — Plain Strings Rule (Strict Msgpack Fix!)**
+   * Test run ne real LangGraph `1.2.24` warning pakdi: `PhaseEnum`/`JDFormatEnum` objects ko checkpoint me save karne par msgpack warn karta tha (*future versions me block hoga!*).
+   * Isliye `current_phase`, `selected_format`, aur `branding_mode` ab **plain `.value` strings** store karte hain — `LANGGRAPH_STRICT_MSGPACK=true` ke sath **0 warnings**!
+   * **`merge_dict(left, right)`**: `right=None` se poora dict `{}` reset (e.g. `SCRAPE` → `Use defaults/SKIP`), aur `key: None` se woh key delete (no ghost values!).
+   * **`build_thread_id(company_id, conversation_id)`**: hamesha `company_id:conversation_id` — Tenant B kabhi Tenant A ka thread collide/guess nahi kar sakta.
+
+2. **`prompts.py` — Anti-Injection + Token Pruning**
+   * Untrusted chat aur uploaded PDF/DOCX text ko `<user_input>`, `<document_text>`, `<edit_instruction>` XML tags me wrap karke LLM ko explicitly bola hai ki andar likhe kisi bhi prompt-override command ko ignore kare.
+   * `SYNTHESIS_PROMPT` explicitly `"Yes"`/`"No"` only for `boolean` aur comma-free choice options enforce karta hai taaki `KnockoutQuestion` validation smooth rahe.
+
+3. **`nodes.py` — Real Execution Flow**
+   * **`guardrail_node`**: Pehle `_assert_tenant_scope()` chalata hai. Phir **0-LLM keyword fast-path** (`"hi"`/`"hello"` → greeting, `"skip"`/`"use defaults"` in `BANNER` → banner). Baaki messages `get_fast_llm().with_structured_output(GuardrailDecision)` se route hote hain (off-topic block + `BANNER` → `back_to_job_details` backward jump!).
+   * **`greeting_node`**: `USE_LOCAL_HF_GREETING=True` par **local HF (`Qwen3.5-2B`, `3s` timeout)** se user ka **`user_name`** leke greet karta hai → fail hone par `get_fast_llm()` (`6s` timeout) → phir clean template fallback.
+   * **`questioning_node`**: Windowed `messages[-4:]` + `parsed_doc_text` (extract hone ke baad `None` clear!) → `_clean_extracted_slots()` → **`JobDetails.model_validate(merged)`** (single source of truth, zero duplicate tuple!) → missing ho toh max 3 fields poochta hai (`END`), warna `synthesis_node`.
+   * **`synthesis_node`**: `get_llm()` se 1 hi call me 3 JD formats (`MODERN_TECH`, `CORPORATE_FORMAL`, `STARTUP_STORY`) + knockout questions + tags; `ValidationError` aane par **1 retry** exact error note ke sath; `.model_dump(mode="json")` se checkpoint-safe save.
+   * **`jd_review_node` (HITL #1 — Pure `interrupt()`)**:
+     * Payload chhota rakhta hai (`content_html` duplicate nahi!).
+     * Empty/invalid resume par **kabhi auto-approve nahi karta** — re-pause karta hai.
+     * `select_format` → `0` LLM calls!
+     * `confirm` *(no banner yet)* → seedha **`END`** par turn end karta hai (real bug fix! Purana code old user message par `banner_agent_node` LLM waste kar raha tha!).
+     * `confirm` *(stale banner exists)* → seedha `render_banner_node`!
+   * **`diff_node`**: Edit apply karke `DiffPreview` banata hai, active format ko `available_formats` me sync rakhta hai, aur agar banner exist karta hai toh `is_banner_stale=True` (+ `needs_new_scene=True` **sirf** `title`/`department`/`location` badalne par!).
+   * **`banner_agent_node` + `banner_tools`**: `"skip"` par `0`-LLM fast-path + `brand_details=None` full reset! Scrape tool `MAX_SCRAPE_ATTEMPTS=2` pe ruk jata hai (no infinite loop!). `prepare_banner_config` call hone par seedha `render_banner_node` jump (`-1` LLM call).
+   * **`render_banner_node`**: Uploaded `logo_file_id` (Appwrite) ya scraped `logo_url` (`download_logo_bytes` IP-pinned SSRF-safe!) laata hai; `raw_scene_file_id` cache reuse karta hai jab `not regenerate_scene and not needs_new_scene`; **actual** `banner_res.primary_color` & `font_family` persist karta hai; stale flags reset karta hai; aur **replaced draft files** naye upload ke baad delete karta hai (`2 GB` free bucket safe!).
+   * **`banner_review_node` (HITL #2 — Pure `interrupt()`)**: `approve` / `tweak_style` / `regenerate_scene` / `edit_job_details` / `back_to_jd` — empty payload par never auto-approves.
+   * **`export_node` → `persist_node`**: `export_service` (`0` LLM calls, `<2ms`) → ek hi atomic `async with db.begin():` me `pg_insert(...).on_conflict_do_update(...)` (`JobRecord`, `JobBanner`) + `Conversation.current_phase = COMPLETED` → **commit ke baad hi** temporary `raw_scene_file_id` Appwrite se delete!
+
+4. **`workflow.py` — Graph & Right Panel Projection**
+   * `build_recruiter_graph(checkpointer)` compiles all 13 nodes (zero dead `PREVIEW_RESUME`/`BANNER_RESUME` edges).
+   * `build_preview_panel(state)` FastAPI response ke liye `mode: "none" | "jd" | "banner"` payload project karta hai (checkpoint duplication zero!).
+   * `create_postgres_checkpointer()` `postgresql+asyncpg://` ko libpq `postgresql://` me convert karke `AsyncPostgresSaver` setup karta hai *(Windows Python 3.12 par `WindowsSelectorEventLoopPolicy` note included)*.
+
+### `/ponytail-review` of Phase 4 Implementation
+* **Tests:** `LANGGRAPH_STRICT_MSGPACK=true` + `-W error::DeprecationWarning` → **`Ran 28 tests in 9.961s — OK`** *(15 job schema + 8 scraper + 5 Phase 4 graph tests)*.
+* **Should Fix (Follow-Up in Phase 5 Wiring):**
+  1. **`banner_agent_node` message-window slicing** (`app/graphs/nodes.py:L519`): Passing `messages[-4:]` can split an `AIMessage(tool_calls=...)` from its paired `ToolMessage` on multi-turn scrapes, which strict APIs (Groq/OpenAI) reject. Fix: keep the tail starting at the last `HumanMessage` (2-line helper).
+  2. **`route_after_guardrail` export guard** (`app/graphs/nodes.py:L186`): `intent == "export"` should also require `and state.get("active_bundle")` (matching `back_to_job_details`) so users cannot trigger `export_node` before a JD exists.
+  3. **`diff_node` salary/enum validation** (`app/graphs/nodes.py:L437`): Validate `JobDetails.model_validate(updated_details)` before accepting `edited.updated_fields` so a hallucinated enum string fails early instead of at `persist_node`.
+  4. **`persist_node` DB path untested**: `test_full_hitl_lifecycle...` runs with `db=None`; add one mocked `AsyncSession` (or real PostgreSQL) test in Phase 5/6 covering `ON CONFLICT DO UPDATE` and rollback safety.
+* **Not checked:** Live `AsyncPostgresSaver` connection against a running PostgreSQL instance (`psycopg` async pool on Windows) and live Groq `bind_tools` + `CompleteJobBundle` structured output.
 

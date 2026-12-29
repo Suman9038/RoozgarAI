@@ -314,26 +314,53 @@ erDiagram
 
 ---
 
-### Phase 4: LangGraph Conversational Engine
-*Goal: Build the tenant-isolated AI Recruiter chatbot with strict guardrails and PostgreSQL state persistence.*
+### Phase 4: LangGraph Conversational Engine *(✅ Done & Audited)*
+*Goal: Single autonomous, tenant-isolated AI Recruiter chatbot (`StateGraph`) with zero hardcoded AI routing, two pure HITL `interrupt()` gates, IP-pinned Scrapling tool, and atomic PostgreSQL persistence.*
 
-* **Step 4.1: Conversational State (`app/graphs/state.py`)**
-  * `ConversationalJobState` with windowed message pruning, `job_details`, `missing_fields`, `active_bundle`, `pending_diff`, `brand_details`, `branding_mode` (`scrape | upload | skip`), `banner_url`, `social_image_url`.
-* **Step 4.2: Graph Nodes (`app/graphs/nodes.py`)**
-  * `guardrail_node`, `questioning_node`, `synthesis_node`, `diff_node`, `banner_node` (3-way choice: **Scrape URL | Upload Logo | Skip** → renders Asset A + Asset B), `export_node`.
-* **Step 4.3: Workflow Assembly (`app/graphs/workflow.py`)**
-  * Compiled `StateGraph` keyed by `thread_id = str(conversation.id)` (verified against `company_id` & `user_id` before invocation) with global backward-jump routing.
+* **Step 4.1: Conversational State (`app/graphs/state.py`)** ✅ Done
+  * `ConversationalJobState` stores **plain string enum `.value`s** (`LANGGRAPH_STRICT_MSGPACK=true` compatible, zero warnings) and asset pointers (`banner_file_id`, `social_file_id`, `raw_scene_file_id` — **never** raw PNG/PDF bytes or DB sessions!).
+  * `merge_dict()` supports partial updates, explicit single-key deletion (`key: None`), and full reset (`right=None → {}`).
+  * `build_thread_id(company_id, conversation_id)` returns tenant-scoped `f"{company_id}:{conversation_id}"` (never bare `conversation_id`).
+* **Step 4.2: Prompts & Tools (`app/graphs/prompts.py`, `app/graphs/tools.py`)** ✅ Done
+  * 6 token-lean system prompts with `<user_input>`, `<document_text>`, and `<edit_instruction>` anti-injection delimiters.
+  * `scrape_company_branding_tool` runs inside `ToolNode` (`MAX_SCRAPE_ATTEMPTS = 2`); `prepare_banner_config_schema` is schema-only and routes directly to `render_banner_node` (`-1` LLM call).
+* **Step 4.3: Hardened Graph Nodes (`app/graphs/nodes.py`)** ✅ Done
+  * **Fail-Closed Tenant Security (`_assert_tenant_scope`)**: Both `config["configurable"]` and `state` must contain matching non-empty `company_id` & `user_id` (checked in `guardrail_node` **and** `persist_node`).
+  * **Deterministic Guardrail Priority (`route_after_guardrail`)**:
+    1. `is_off_topic` → `reject` (tone-matched LLM `reply_message`)
+    2. `back_to_job_details` (with `active_bundle`) → `diff_node`
+    3. `export` (with `active_bundle`) → `export_node` *(never swallowed by `BANNER` phase!)*
+    4. `greeting` *(only when `phase == GREETING` and no `job_details` — never resets an active workflow!)* → `greeting_node` (local HF `get_hf_llm()` `3s` timeout + `user_name`, toggleable via `USE_LOCAL_HF_GREETING`)
+    5. `banner` → `banner_agent_node` (if `active_bundle` exists, else `questioning`)
+    6. Phase fallback (`BANNER` → `banner_agent`, `COMPLETED` + bundle → `export`, else `questioning`).
+  * **Agentic Questioning & Diff Validation**: `questioning_node` extracts partial slots + natural `follow_up_question` and validates via `JobDetails.model_validate()`. `diff_node` validates merged edits early and returns **only the normalized/validated changed keys** (plus explicit `None` deletions) so `job_details` and `active_bundle` never drift.
+  * **Stale-Free Branding & Multi-Tool Ordering**: `_build_brand_replacement_patch()` clears all previous scraped assets when switching websites (e.g. Google → Microsoft) so no stale logo leaks, while keeping an explicit uploaded `logo_file_id`. `banner_agent_node` always runs `scrape_company_branding` **before** `prepare_banner_config` when both are emitted, never appends unexecuted `tool_calls` after hitting the retry cap, and validates `BannerToolInput` args safely.
+  * **Safe Banner Rendering & HITL Gates (`jd_review_node`, `banner_review_node`)**: `render_banner_node` validates `JobDetails` before rendering (no `KeyError`), handles render/cache failures cleanly, resets `is_banner_stale`/`needs_new_scene`, and deletes superseded Appwrite draft files post-upload. Both HITL gates verify `isinstance(decision, dict)`, never auto-approve empty/unknown actions, and validate `tweak_style` hex colors via `BannerToolInput`.
+  * **Atomic Idempotent Persistence (`persist_node`)**: **Requires** `config["configurable"]["db"]` (raises `RuntimeError` if missing — never reports false `COMPLETED` or deletes `raw_scene_file_id`). Uses `pg_insert(JobRecord)...on_conflict_do_update(..., where=(JobRecord.company_id == company_id))`, verifies `Conversation` row ownership (`rowcount > 0`), reuses an active caller transaction via `flush()` or owns `async with db.begin():`, and deletes temporary `raw_scene_file_id` **only after** commit/flush.
+* **Step 4.4: Workflow & Checkpointer (`app/graphs/workflow.py`)** ✅ Done
+  * `build_recruiter_graph(checkpointer)` compiles all 13 nodes with explicit `destinations={...}` metadata for live `draw_mermaid()` rendering.
+  * `get_postgres_checkpoint_dsn()` validates `postgresql://` / `postgres://` (converting `postgresql+asyncpg://` while preserving `?sslmode=require` query params) and rejects non-Postgres DSNs.
+  * `create_postgres_checkpointer()` initializes `AsyncPostgresSaver` (Windows Python 3.12 note: `WindowsSelectorEventLoopPolicy`). **Phase 5 `app/main.py` lifespan must call it ONCE at startup and reuse the compiled graph (never per request).**
+  * `build_preview_panel(state)` projects `PreviewPanel(mode: "none" | "jd" | "banner", payload)` directly from state (returns `"none"` on invalid mode or missing `draft_jd`/banner URLs).
+* **Audit & Tests**: `LANGGRAPH_STRICT_MSGPACK=true` + `-W error::DeprecationWarning` → **`32/32` unit tests passing** (`test_job_schemas.py`: 15, `test_langgraphs_services.py`: 9, `test_scraper_service.py`: 8). Full audit guide: [phase-4-langgraph-architecture-guide.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-langgraph-architecture-guide.md).
 
 ---
 
-### Phase 5: FastAPI Routes, Migrations & Main App
-*Goal: Wire Alembic migrations, clean REST endpoints, middleware, and static serving.*
+### Phase 5: FastAPI Routes, Migrations, Lifespan & Infra
+*Goal: Wire Alembic migrations, clean REST endpoints, checkpointer lifespan, concurrency guards, and production infra config.*
 
-* **Step 5.1: Alembic Setup**: Initial migration from `app.models.Base.metadata`.
+* **Step 5.1: Alembic Setup**: Initial migration from `app.models.Base.metadata` — **include the 3 nullable `job_banners` columns** (`social_image_url`, `social_file_id`, `social_scene_prompt`).
 * **Step 5.2: API Routers (`app/routes/`)**:
   * `auth_routes.py`, `user_routes.py`, `company_routes.py`, `invitation_routes.py`
-  * `chat_routes.py`, `upload_routes.py`, `job_routes.py`
-* **Step 5.3: Middleware & Factory (`app/main.py`)**: CORS, `/static` mount for banners/logos, `/api/v1` router registration.
+  * `chat_routes.py`: `POST /api/v1/chat/message` & `POST /api/v1/chat/resume` (`build_thread_id(company_id, conversation_id)`, ownership check before invoking, `aget_state()` check so paused interrupts always use `Command(resume=...)`, `build_preview_panel()` response projection, and **per-conversation concurrency locking** e.g. `SELECT ... FOR UPDATE` on `Conversation` row to prevent interleaved checkpoints).
+  * `upload_routes.py`, `job_routes.py`
+  * **Transaction ownership**: If the route owns the outer DB transaction around `persist_node`, delete temporary `raw_scene_file_id` after `commit()`.
+* **Step 5.3: Middleware & Lifespan (`app/main.py`)**:
+  * FastAPI `lifespan` initializes **`create_postgres_checkpointer()` + `build_recruiter_graph(checkpointer)` ONCE at startup** (never per request) and closes cleanly on shutdown (`WindowsSelectorEventLoopPolicy` on Windows Python 3.12).
+  * CORS, `/api/v1` router registration.
+* **Step 5.4: Production Config & Infra Hardening**:
+  * Update active **`GEMINI_MODELS`** in `.env` (`gemini-2.5-flash` currently returns `404`).
+  * Enforce **container/host egress firewall rules** (or dedicated egress proxy) blocking private/loopback/metadata IP ranges as defense-in-depth alongside `scraper_service._SafePublicNetworkBackend`.
 
 ---
 
@@ -349,8 +376,8 @@ erDiagram
 | **Phase 1** | `pyproject.toml`, `config.py`, `logger.py`, `exceptions.py`, `llm.py` (`Groq -> Ollama -> Gemini`) | ✅ Done |
 | **Phase 2** | `database.py` (PostgreSQL `asyncpg`), 8 SQLAlchemy models, 10 Pydantic schema modules | ✅ Done |
 | **Phase 3** | **3.1** Auth/Redis/Mail + `permission_service.py` (`✅ Done`, routes pending), **3.2** `storage.py` Appwrite (`✅ Done`), **3.3** `parser_service.py` (`✅ Done`), **3.4** Scrapling AI tool (`✅ Done`), **3.5** Asset A + Asset B Cloudflare `flux-2-klein-4b` (`✅ Done`), **3.6** `export_service.py` (`✅ Done`) | 🚧 In Progress |
-| **Phase 4** | LangGraph `state.py`, `tools.py`, `nodes.py`, `workflow.py` with guardrails & thread isolation | ⏳ Pending |
-| **Phase 5** | Alembic migrations, API routes, middleware, `main.py` | ⏳ Pending |
+| **Phase 4** | LangGraph `state.py`, `prompts.py`, `tools.py`, `nodes.py`, `workflow.py` with guardrails, HITL #1/#2, & `AsyncPostgresSaver` | ✅ Done |
+| **Phase 5** | Alembic migrations (`job_banners` new cols), `lifespan` checkpointer, `chat`/`resume` endpoints + concurrency lock, `.env` Gemini model, egress firewall | ⏳ Pending |
 | **Phase 6** | Automated pytest suite (tenant isolation, auth, LLM fallback, PIL, E2E flow) | ⏳ Pending |
 
 ---

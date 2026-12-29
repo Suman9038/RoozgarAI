@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -68,6 +68,11 @@ class ChatRequest(BaseModel):
     client_metadata: dict[str, Any] | None = None
 
 
+class PreviewPanel(BaseModel):
+    mode: Literal["none", "jd", "banner"] = "none"
+    payload: dict[str, Any] | None = None
+
+
 class ChatResponse(BaseModel):
     conversation_id: UUID
     current_phase: PhaseEnum
@@ -76,4 +81,9 @@ class ChatResponse(BaseModel):
     job_bundle: CompleteJobBundle | None = None
     diff_preview: DiffPreview | None = None
     banner_url: str | None = None
+    social_image_url: str | None = None
+    export_bundle: dict[str, Any] | None = None
+    awaiting_checkpoint: Literal["jd_preview", "banner_preview"] | None = None
+    preview_panel: PreviewPanel = Field(default_factory=PreviewPanel)
+    notices: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)
