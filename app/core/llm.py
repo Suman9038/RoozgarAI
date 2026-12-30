@@ -24,6 +24,12 @@ def get_groq_llm(model: Optional[str] = None, temperature: float = 0.7, timeout:
         timeout=timeout,
     )
 
+def get_free_llm_api(model: Optional[str]=None, temperature: float = 0.7, timeout: float = 15.0) -> Optional[ChatOpenAI]:
+    return ChatOpenAI(
+        base_url=settings.FREE_LLM_API_BASE_URL,
+        api_key=settings.FREE_LLM_API_KEY,
+        model="gpt-oss-20b"
+    )
 
 def get_ollama_llm(model: Optional[str] = None, temperature: float = 0.7, timeout: float = 15.0) -> ChatOllama:
     """Returns local ChatOllama instance (runs on localhost, no API key required)."""
@@ -79,6 +85,10 @@ def get_llm_with_fallback(temperature: float = 0.7, timeout: float = 15.0) -> Ru
     if gemini:
         providers.append(gemini)
 
+    free_llm = get_free_llm_api(temperature=temperature, timeout=timeout)
+    if free_llm:
+        providers.append(free_llm)
+
     # Priority 3: Ollama (local zero-cost fallback)
     ollama = get_ollama_llm(temperature=temperature, timeout=timeout)
     providers.append(ollama)
@@ -116,6 +126,7 @@ def get_fast_llm() -> Runnable:
 class LLMModels:
     """Class wrapper providing static access to individual models and the fallback chain."""
     get_groq_llm = staticmethod(get_groq_llm)
+    get_free_llm_api = staticmethod(get_free_llm_api)
     get_hf_llm = staticmethod(get_hf_llm)
     get_ollama_llm = staticmethod(get_ollama_llm)
     get_gemini_llm = staticmethod(get_gemini_llm)

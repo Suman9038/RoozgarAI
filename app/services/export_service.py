@@ -149,11 +149,15 @@ class ExportService:
         return payload
 
     def build_share_links(self, job: JobRecord, job_url: str | None) -> dict[str, str]:
+        text = _build_share_text(job)
         safe_url = _validate_http_url(job_url)
         if not safe_url:
-            return {}
+            encoded_text = quote(text, safe="")
+            return {
+                "x": f"https://twitter.com/intent/tweet?text={encoded_text}",
+                "whatsapp": f"https://wa.me/?text={encoded_text}",
+            }
 
-        text = _build_share_text(job)
         encoded_url = quote(safe_url, safe="")
         encoded_text = quote(text, safe="")
         encoded_whatsapp = quote(f"{text} {safe_url}", safe="")

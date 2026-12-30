@@ -41,6 +41,8 @@ class JobDetails(BaseResponseSchema):
     experience_years: str | None = Field(default=None, max_length=100)
     required_skills: list[str] = Field(default_factory=list)
     soft_skills: list[str] = Field(default_factory=list)
+    education: str | None = Field(default=None, max_length=200)
+    work_hour_flexibility: str | None = Field(default=None, max_length=200)
     salary_range: str | None = Field(default="Not Disclosed", max_length=100)
     min_salary: float | None = Field(default=None, ge=0)
     max_salary: float | None = Field(default=None, ge=0)

@@ -1,3 +1,4 @@
+import json
 import socket
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -6,8 +7,8 @@ import httpcore
 import httpx
 
 from app.graphs.tools import (
-    BANNER_BOUND_TOOLS,
-    banner_tool_node,
+    CANVAS_TOOLS,
+    canvas_tool_node,
     scrape_company_branding_tool,
 )
 from app.services import scraper_service as ss
@@ -262,15 +263,22 @@ class TestScraperService(unittest.IsolatedAsyncioTestCase):
                 await backend.connect_tcp("169.254.169.254", 80)
 
     async def test_langgraph_tool_contract_returns_compact_dict(self) -> None:
-        self.assertEqual([t.name for t in BANNER_BOUND_TOOLS], ["scrape_company_branding", "prepare_banner_config"])
-        self.assertIn("scrape_company_branding", banner_tool_node.tools_by_name)
-        self.assertNotIn("prepare_banner_config", banner_tool_node.tools_by_name)
+        tool_names = [t.name for t in CANVAS_TOOLS]
+        self.assertIn("scrape_company_branding", tool_names)
+        self.assertIn("render_job_banners", tool_names)
+        self.assertIn("save_and_publish_job", tool_names)
+        self.assertIn("scrape_company_branding", canvas_tool_node.tools_by_name)
 
         with patch.object(ss.socket, "getaddrinfo", return_value=_fake_addrinfo("127.0.0.1")):
-            result = await scrape_company_branding_tool.ainvoke({"website_url": "http://127.0.0.1"})
-        self.assertIsInstance(result, dict)
-        self.assertFalse(result["is_scraped"])
-        self.assertNotIn("logo_url", result)
+            cmd = await scrape_company_branding_tool.coroutine(
+                tool_call_id="tc1",
+                state={"tool_attempts": 0, "brand_details": {}},
+                website_url="http://127.0.0.1",
+            )
+        payload = json.loads(cmd.update["messages"][0].content)
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["has_logo_url"])
+        self.assertEqual(cmd.update["tool_attempts"], 1)
 
 
 if __name__ == "__main__":

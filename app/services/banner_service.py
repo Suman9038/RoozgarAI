@@ -333,33 +333,49 @@ def wrap_text(
 async def expand_visual_scene(
     job_title: str,
     location: str,
+    company_name: str = "",
     department: str | None = None,
     work_arrangement: str | None = None,
     brand_color_hex: str | None = None,
+    skills: list[str] | None = None,
+    scene_hint: str | None = None,
 ) -> str:
-    """Use fast LLM router to build a concrete, role-accurate visual scene (zero hardcoded role dicts)."""
+    """Use fast LLM router to build a polished, industry-accurate visual scene (zero hardcoded role dicts)."""
     place = location.strip() or "India"
-    dept = (department or "General").strip()
+    company = company_name.strip() or "a modern company"
+    dept = (department or "infer from company name, job title, and skills").strip()
     mode = (work_arrangement or "On-site").strip()
     accent = brand_color_hex or resolve_brand_color(None).hex_code
+    skills_hint = ", ".join(s.strip() for s in (skills or []) if s.strip())[:160] or "None"
+    extra_hint = (scene_hint or "").strip()[:250] or "None"
 
     try:
         from app.core.llm import get_fast_llm
 
         prompt = (
-            "You are a commercial photography director writing ONE visual scene for a job recruitment photo.\n"
+            "You are an award-winning commercial brand photographer writing ONE visual scene for a premium hiring banner.\n"
+            f"Company: {company}\n"
             f"Job Title: {job_title}\n"
             f"Department/Industry: {dept}\n"
-            f"Location: {place}\n"
+            f"Key Skills/Tools: {skills_hint}\n"
+            f"Recruiter Visual Direction: {extra_hint}\n"
+            f"City Context: {place}\n"
             f"Work Mode: {mode}\n"
             f"Subtle Brand Accent Color: {accent}\n\n"
             "Rules:\n"
-            "1. Mentally fix any spelling typos in the job title.\n"
-            "2. Choose a realistic Indian man or woman (lock gender ONLY if explicitly implied by the title).\n"
-            "3. Describe ONLY concrete visible details in 35-55 words: exact industry-appropriate attire/gear, "
-            "exact physical tool/object actively in use, vibrant real-world workplace environment matching the department "
-            "and location, and subtle natural color accents echoing the brand color.\n"
-            "4. No quotes, no brand names, no text on uniforms/boxes/walls."
+            "1. Infer the TRUE industry and authentic workplace from Company + Job Title + Department + Key Skills "
+            "(works for ANY job: hospitality, healthcare, tech, finance, retail, construction, logistics, kitchen/culinary, "
+            "education, sales, automotive, manufacturing, legal, creative, or field work).\n"
+            "2. Fix any spelling typos in the job title mentally.\n"
+            "3. Choose a poised, confident Indian man or woman (lock gender ONLY if explicitly implied by the title), "
+            "wearing authentic, crisp, well-fitted attire/safety gear appropriate to that exact profession.\n"
+            "4. Set a BRIGHT, CLEAN, WELL-COMPOSED, ASPIRATIONAL real-world workplace (interior or outdoor if field role) "
+            "with warm editorial lighting, uncluttered framing, and subtle natural brand-color accents.\n"
+            "5. Describe concrete mid-action work using authentic tools/objects of THAT exact role — never default unrelated roles "
+            "to generic office laptops, cramped cubicles, call-center headsets, cluttered posters, or messy traffic backgrounds "
+            "(include headsets/kitchens/helmets/outdoor streets ONLY when the job genuinely requires them).\n"
+            "6. Write ONLY 40-55 words of concrete visual details. Use plain color words (never raw #hex codes). "
+            "No quotes, no brand names, no text on uniforms/walls/signs."
         )
         reply = await get_fast_llm().ainvoke(prompt)
         scene = str(reply.content).strip().replace("\n", " ")
@@ -373,27 +389,40 @@ async def expand_visual_scene(
 
     person = random.choice(["an Indian woman", "an Indian man"])
     return (
-        f"{person} working as a {job_title} in a vibrant {dept} workplace in {place}, "
-        f"wearing authentic role-appropriate attire and actively focused on daily tasks with real equipment"
+        f"{person} working as a {job_title} inside a bright, modern, upscale {dept} interior "
+        f"wearing crisp role-appropriate attire and actively focused on daily tasks with sleek equipment"
     )
 
 
 async def build_social_prompt(
     job_title: str,
     location: str,
+    company_name: str = "",
     department: str | None = None,
     work_arrangement: str | None = None,
     brand_color_hex: str | None = None,
+    skills: list[str] | None = None,
+    scene_hint: str | None = None,
 ) -> tuple[str, str]:
-    scene = await expand_visual_scene(job_title, location, department, work_arrangement, brand_color_hex)
+    scene = await expand_visual_scene(
+        job_title=job_title,
+        location=location,
+        company_name=company_name,
+        department=department,
+        work_arrangement=work_arrangement,
+        brand_color_hex=brand_color_hex,
+        skills=skills,
+        scene_hint=scene_hint,
+    )
     full_prompt = (
-        f"Vibrant commercial editorial photograph of {scene}. "
-        "Rule-of-thirds composition: subject on the right half of the horizontal frame caught mid-action "
-        "deeply engaged in their work rather than posing or looking at the camera, with a softly blurred "
-        "background on the left half leaving clean negative space for typography. "
-        "Shot on Canon EOS R5, 85mm f/2.0 lens, warm cinematic natural daylight, crisp dynamic colors, "
-        "realistic skin texture, natural shadows. Plain unbranded attire and blank surfaces — "
-        "no text, no letters, no signs, no banners, no placards, no watermarks."
+        f"High-end commercial editorial recruitment photograph of {scene}. "
+        "Rule-of-thirds composition: subject positioned cleanly on the right half of the horizontal frame, "
+        "caught mid-action naturally engaged in their work rather than posing at the camera; "
+        "left half features a calm, softly blurred environment matching the scene leaving clean negative space for typography. "
+        "Shot on Canon EOS R5, 85mm f/1.8 lens, natural editorial daylight, rich balanced colors, "
+        "realistic skin texture, shallow depth of field, magazine-grade framing. "
+        "Clean uncluttered framing — avoid unrelated generic office stock vibes, fluorescent glare, wall posters, "
+        "distorted hands, extra fingers, text, letters, logos, signs, banners, or watermarks."
     )
     return full_prompt, scene
 
@@ -698,11 +727,13 @@ class BannerService:
         location: str,
         department: str | None = None,
         work_arrangement: str | None = None,
+        skills: list[str] | None = None,
         brand_color: str | None = None,
         font_family: str | None = None,
         logo_bytes: bytes | None = None,
         cached_scene_bytes: bytes | None = None,
         cached_scene_prompt: str = "",
+        scene_hint: str | None = None,
         _color_res: ColorResolution | None = None,
         _font_res: FontResolution | None = None,
     ) -> SocialRenderResult | None:
@@ -720,9 +751,12 @@ class BannerService:
             full_prompt, scene = await build_social_prompt(
                 job_title=job_title,
                 location=location,
+                company_name=company_name,
                 department=department,
                 work_arrangement=work_arrangement,
                 brand_color_hex=color_res.hex_code,
+                skills=skills,
+                scene_hint=scene_hint,
             )
             bg_bytes = await self._fetch_cloudflare_scene(full_prompt)
             if bg_bytes is None:
@@ -787,11 +821,13 @@ class BannerService:
         location: str,
         department: str | None = None,
         work_arrangement: str | None = None,
+        skills: list[str] | None = None,
         brand_color: str | None = None,
         font_family: str | None = None,
         logo_bytes: bytes | None = None,
         cached_scene_bytes: bytes | None = None,
         cached_scene_prompt: str = "",
+        scene_hint: str | None = None,
         _color_res: ColorResolution | None = None,
         _font_res: FontResolution | None = None,
     ) -> tuple[SocialRenderResult, StoredFile] | None:
@@ -801,11 +837,13 @@ class BannerService:
             location=location,
             department=department,
             work_arrangement=work_arrangement,
+            skills=skills,
             brand_color=brand_color,
             font_family=font_family,
             logo_bytes=logo_bytes,
             cached_scene_bytes=cached_scene_bytes,
             cached_scene_prompt=cached_scene_prompt,
+            scene_hint=scene_hint,
             _color_res=_color_res,
             _font_res=_font_res,
         )
@@ -829,6 +867,7 @@ class BannerService:
         include_social: bool = True,
         cached_scene_bytes: bytes | None = None,
         cached_scene_prompt: str = "",
+        scene_hint: str | None = None,
     ) -> tuple[tuple[BannerRenderResult, StoredFile], tuple[SocialRenderResult, StoredFile] | None]:
         """Resolve color & Google Font once, then generate & upload Asset A (+ Asset B concurrently)."""
         shared_color = resolve_brand_color(brand_color)
@@ -853,9 +892,11 @@ class BannerService:
             location=location,
             department=department,
             work_arrangement=work_arrangement,
+            skills=skills,
             logo_bytes=logo_bytes,
             cached_scene_bytes=cached_scene_bytes,
             cached_scene_prompt=cached_scene_prompt,
+            scene_hint=scene_hint,
             _color_res=shared_color,
             _font_res=shared_font,
         )

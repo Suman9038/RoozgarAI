@@ -73,6 +73,14 @@ class PreviewPanel(BaseModel):
     payload: dict[str, Any] | None = None
 
 
+class CanvasPanel(BaseModel):
+    active_tab: Literal["none", "jd", "banner", "export"] = "none"
+    available_tabs: list[Literal["jd", "banner", "export"]] = Field(default_factory=list)
+    jd: dict[str, Any] | None = None
+    banner: dict[str, Any] | None = None
+    export: dict[str, Any] | None = None
+
+
 class ChatResponse(BaseModel):
     conversation_id: UUID
     current_phase: PhaseEnum
@@ -85,5 +93,6 @@ class ChatResponse(BaseModel):
     export_bundle: dict[str, Any] | None = None
     awaiting_checkpoint: Literal["jd_preview", "banner_preview"] | None = None
     preview_panel: PreviewPanel = Field(default_factory=PreviewPanel)
+    canvas: CanvasPanel = Field(default_factory=CanvasPanel)
     notices: list[str] = Field(default_factory=list)
     options: list[str] = Field(default_factory=list)

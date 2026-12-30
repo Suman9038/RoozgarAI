@@ -1,174 +1,122 @@
 # Roozgar AI — Pure ChatGPT Canvas Architecture Blueprint
 
 **Date:** 2026-12-29  
-**Mode:** `/brainstorming` Design Blueprint *(**zero Python code changed** — review & confirm before implementation)*  
-**Replaces (if approved):** Rigid 13-node phase-locked graph ([phase-4-langgraph-architecture-guide.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-langgraph-architecture-guide.md))  
-**Related Docs:** [phase-4-live-test-fixes.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-live-test-fixes.md) | [phase-4-code-review.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-code-review.md)
+**Status:** **✅ Implemented, Reviewed (`12/12` fixed) & Verified (`31 passed in 27.51s` via `pytest`, `LANGGRAPH_STRICT_MSGPACK=true`) — Ready for Phase 5!**  
+**Visual Diagram:** [workflow_graph.png](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/workflow_graph.png)  
+**Replaces:** Rigid 13-node phase-locked HITL graph (saved on branch `feat/phase-4-langgraph-hitl`)  
+**Related Docs:** [phase-4-code-review.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-code-review.md) | [phase-4-live-test-fixes.md](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/docs/phase-4-live-test-fixes.md)
 
 ---
 
-## 1. Understanding Summary (Locked Choices)
+## 1. Locked Product Decisions
 
-- **Core UX — Zero-Button Pure Chat + Live Canvas (Locked):** Zero forced phases, zero blocking `interrupt()` traps, and **zero action buttons in chat** (no `Approve JD`, `Generate Banner`, or `Save & Publish` buttons). The recruiter does **everything purely by chatting** (only the standard ChatGPT-style `📎` attach icon is used for uploading PDF/DOCX briefs or company logos), while the right-side **Canvas** acts as a live tabbed viewer (`JD` · `Banner` · `Export`).
-- **Smart Canvas Timing (Locked):**
-  - AI collects missing core & role details naturally in **2–3 grouped turns** (skip allowed for optional culture/perks/salary).
-  - As soon as enough details exist (or user attaches a PDF/DOCX brief), AI populates the **JD Canvas** on the right and asks in chat which format (`1` / `2` / `3`) or edits they want.
-  - **Banner** generates **only** when the recruiter asks in chat (*"banner banao"*, *"scrape devot.ai"*, *"use defaults"*).
-  - Only when the recruiter confirms in chat (*"save/publish karo"*, *"done, save it"*) does `save_and_publish_job` write `JobRecord` + `JobBanner` to PostgreSQL.
-- **Reuses 100% of Phase 1–3:** Keeps `config.py`, `llm.py`, `storage.py` (dual-project Appwrite), `parser_service.py`, `scraper_service.py` (IP-pinned SSRF-safe), `banner_service.py` (Pillow + FLUX.2 + Google Fonts), `export_service.py`, SQLAlchemy models, `job_schemas.py`, `banner_schemas.py`, and `AsyncPostgresSaver`.
-
-### Explicit Assumptions (Pending Confirmation on Q3)
-1. **Strict recruitment scope (Locked — Option A):** Politely redirects unrelated chat (weather, jokes, homework, general salary/HR essays). *Option B (flexible HR/hiring tips helper) deferred for future iteration.*
-2. **Cloud-first LLM order:** `Groq (openai/gpt-oss-120b) → Gemini (gemini-3.1-flash-lite) → Ollama → HF local`.
-3. **Single PostgreSQL DB + Dual-Project Appwrite:** Draft banners survive **4–5+ days** offline (14–30 day orphan TTL cleanup later).
-4. **No audio/video, no Celery, no Meta Ads** (existing project scope boundaries unchanged).
-
----
-
-## 2. Why Current Graph Felt Rigid vs Pure Canvas Agent
-
-| Aspect | Current 13-Node Phase Graph | New Pure Canvas Agent (`2` Nodes!) |
-| :--- | :--- | :--- |
-| **User Freedom** | Locked inside `QUESTIONING → HITL #1 → BANNER → HITL #2` | Jump freely between **any** task in **any** order |
-| **Guardrail Typos** | Separate `guardrail_node` misclassified `"fershers"` as off-topic | Agent sees full recent window directly — understands typos & short replies naturally |
-| **Approvals** | `"yeah its great"` re-rendered banner **3 times** | No `interrupt()` trap — agent simply replies or calls `save_and_publish_job` when asked |
-| **Graph Size** | 13 nodes + `route_after_guardrail` + 2 `interrupt()` gates (`~1,100` lines in `nodes.py`) | **2 nodes (`canvas_agent` ⇄ `canvas_tools`)** + 7 focused tools (~300–350 lines total!) |
-| **LLM Calls / Turn** | Often `2–3` (`guardrail` + `questioning`/`banner_agent`) | `1` call on normal chat · `2` calls when running a tool |
-| **UI Right Panel** | Single `mode` that closes abruptly between phases | Persistent **Tabbed Canvas** (`JD` · `Banner` · `Export`) always browsable |
+- **Zero-Button Pure Chat + Live Canvas Viewer:** Zero forced phases, zero blocking `interrupt()` traps, and zero action buttons in chat. Only the standard `📎` attach input is used for PDF/DOCX briefs or company logos; everything else flows naturally through chat.
+- **Strict Recruitment-Only Scope (Option A — Locked):** Politely redirects unrelated requests (weather, jokes, homework, general coding). *Option B (flexible HR tips helper) deferred for future.*
+- **Max 1–2 Natural Questions Per Turn:** Never dumps 3–4+ questions in one message; handles typos/short answers (`"fershers"`, `"poopins"`, `"3-4 lalh"`) naturally.
+- **Guided Default Flow (No Rigid Locks):**
+  1. Greeting → collect core (`title`, `company_name`, `location`, `seniority_level`, `work_arrangement`, `employment_type`) + richness details (`experience_years`, `required_skills`, `education`, `salary_range`, `soft_skills`, `company_culture`, `work_hour_flexibility`, `benefits_perks`) — skip / PDF fast-path allowed!
+  2. Rich **3-format JD** + **EXACT 5 knockout questions** + tags open on **Canvas `JD` tab**; user replies `1`/`2`/`3`, asks edits, or views exact saved knockout Q&As.
+  3. After JD confirmed → **3 branding options** asked in chat *(URL scrape / logo upload / skip defaults)*.
+  4. Color/font confirmation → **Asset A + Asset B** render on **Canvas `BANNER` tab** (supports `scene_hint` custom vibe, `use_random_color`, sticky uploaded logo, `logo_source` switch).
+  5. After banner approved (or explicitly skipped) → **Export pack** (`JSON-LD` + `WhatsApp`/`X` links, `+ LinkedIn` if public job URL) opens on **Canvas `EXPORT` tab**.
+  6. Final step → **`save_and_publish_job`** (`as_draft=true` to resume later, or `as_draft=false` to publish `CONFIRMED`).
+- **Cloud-First LLM Chain:** `Groq (openai/gpt-oss-120b) → Gemini (gemini-3.1-flash-lite) → Ollama → HF (llama_cpp)`. *(Live benchmark proved local 2B CPU `llama_cpp` times out `>180s` on heavy `CompleteJobBundle`, so keep it optional for non-blocking short tasks like Phase 5 sidebar titles.)*
+- **Dual-Project Appwrite (Option A):** Project 1 (`banners`, `social`) + Project 2 (`docs`, `logos`) routed automatically by category/`file_id` prefix. Draft previews survive **4–5+ days** offline!
 
 ---
 
-## 3. High-Level Architecture (Mermaid)
+## 2. Actual Working Workflow (Mermaid)
 
 ```mermaid
 flowchart LR
-    U["Recruiter Chat Message\n(or 📎 PDF/DOCX/Logo upload)"] --> API["FastAPI Route\n(Auth + Tenant Lock)"]
+    U["Recruiter Chat\n(or 📎 PDF/DOCX/Logo)"] --> API["FastAPI Route (Phase 5)\nAuth + Tenant Lock + DB Session"]
+    API --> AG["canvas_agent_node\n• assert_tenant_scope()\n• Compact <workspace_state>\n• parsed_doc_text[:12000]\n• Groq -> Gemini -> Ollama -> HF"]
 
-    API --> AG["canvas_agent_node\n(1 LLM + System Prompt\n+ Compact State Snapshot)"]
-    AG -->|tool_calls| TN["canvas_tools\n(ToolNode — 7 Tools)"]
-    TN -->|"ToolMessage + State Update"| AG
-    AG -->|no tool_calls| OUT["END\n(Chat Reply + Live CanvasPanel)"]
+    AG -->|tool_calls| TN["canvas_tools (ToolNode — 8 Tools)\nInjectedState + InjectedToolCallId\n+ RunnableConfig (never LLM args)"]
+    TN -->|ToolMessage + Command update| AG
+    AG -->|no tool_calls| OUT["END\nNatural Reply + build_canvas_panel(state)"]
 
-    subgraph TOOLS["7 Focused Tools (Reuse Existing Services)"]
-        T1["update_job_details"]
-        T2["generate_jd_bundle"]
-        T3["edit_jd_draft"]
-        T4["scrape_company_branding"]
-        T5["render_job_banners"]
-        T6["build_export_pack"]
-        T7["save_and_publish_job"]
+    subgraph T["8 Implemented Tools (app/graphs/tools.py)"]
+        T1["1. update_job_details"]
+        T2["2. generate_jd_bundle"]
+        T3["3. select_jd_format"]
+        T4["4. edit_jd_draft"]
+        T5["5. scrape_company_branding"]
+        T6["6. render_job_banners"]
+        T7["7. build_export_pack"]
+        T8["8. save_and_publish_job"]
     end
-    TN --- TOOLS
+    TN --- T
+
+    OUT --> CP["CanvasPanel (Right Side)\nJD | BANNER | EXPORT"]
 ```
 
-### Why `canvas_agent` Gets a Compact State Snapshot Every Turn
-Instead of stuffing huge HTML drafts or 100 messages into the prompt, `canvas_agent_node` injects a **tiny `<workspace_state>` summary** (~120 tokens):
-- `job_details` (fields collected so far + which rounds remain)
-- `jd_status`: `exists`, `selected_format`, `available_formats` keys, `has_unsaved_edit`
-- `brand_details`: `company_name`, `logo_source`, `has_logo_file_id`, `has_logo_url`, `primary_color`
-- `banner_status`: `exists`, `is_banner_stale`, `needs_new_scene`, active `color`/`font`, `scrape_attempts/2`
-- `saved_job_id`: `None` or UUID *(already published)*
-
-Result: **Zero amnesia!** The agent always knows whether a JD exists, whether `"poopins"` → `"Poppins"` was picked, whether an uploaded logo is sticky, and whether the banner is stale after a salary edit.
-
 ---
 
-## 4. The 7 Focused Tools (Exact Contracts)
+## 3. Implemented Files & Exact Tool Contracts
 
-> **Critical Security Rule:** `company_id`, `user_id`, `conversation_id`, and `db` (`AsyncSession`) are **NEVER** tool arguments exposed to the LLM. They flow strictly through `RunnableConfig["configurable"]` / `InjectedState` so prompt injection can never read or write another tenant's data.
-
-| # | Tool Name | Calls Existing Code | Key Rules & Edge Cases |
-| :---: | :--- | :--- | :--- |
-| **1** | `update_job_details(patch)` | `JobDetails` validation + `merge_dict` | Partial merge; explicit `None` clears optional fields; **India LPA rule** (`"3-4 lakh"` = `"3-4 LPA"`, never per month unless explicitly stated); adds optional `education` & `work_hour_flexibility` |
-| **2** | `generate_jd_bundle(selected_format?)` | `get_llm()` + `CompleteJobBundle` | Generates **all 3 formats** (`MODERN_TECH`, `CORPORATE_FORMAL`, `STARTUP_STORY`), rich sections (About, Responsibilities, Skills, Education, Compensation/Flexibility, Culture), **exact 5 knockout questions**, and populated `tech_stack_badges`; enforces all 3 keys present |
-| **3** | `edit_jd_draft(instruction, selected_format?)` | `get_fast_llm()` + `DiffEditResult` | Never fabricates `"Salary: Competitive"` if amount is missing; concise `DiffItem` values (no full HTML dumps); sets `is_banner_stale=True` (+ `needs_new_scene=True` for `title`/`department`/`location`) if banner exists |
-| **4** | `scrape_company_branding(website_url)` | `scraper_service.scrape_company_branding()` | Hard cap `MAX_SCRAPE_ATTEMPTS = 2`; atomic brand replacement clears stale previous-site assets; **keeps `logo_file_id` (`logo_source="upload"`) sticky** if recruiter already uploaded a logo |
-| **5** | `render_job_banners(...)` | `banner_service.generate_job_assets()` | Args: `branding_mode`, `brand_color_hex`, `font_family` (`max_length=50`, auto-fix typos like `"poopins"` → `"Poppins"`), `logo_source`, `use_random_color`, `regenerate_scene`. Reuses `raw_scene_file_id` on style tweaks; deletes old draft assets after new upload succeeds |
-| **6** | `build_export_pack()` | `export_service.build_export_bundle()` | Always generates text-based **`whatsapp` + `x`** share links even when `job_url=None`; adds **`linkedin`** & JSON-LD `url` only when a real public job URL exists |
-| **7** | `save_and_publish_job()` | Atomic SQL `ON CONFLICT` upsert | Validates non-empty JD HTML/MD; tenant-scoped `WHERE company_id == ...`; fail-closed `rowcount != 1`; **C1 safe**: deletes `raw_scene_file_id` only when tool owns DB commit |
-
-*(Note: Zero action buttons in chat — format switching (`1`/`2`/`3` or *"corporate wala"*), edits, banner generation, export, and final save all flow through chat! Only the `📎` attach input for PDF/DOCX/Logo uploads hits the upload route first, then passes parsed text or `logo_file_id` into chat state.)*
-
----
-
-## 5. Natural Questioning Rule — Max 1–2 Questions Per Turn (Zero Rigid Locks!)
-
-Instead of dumping 3–4 questions at once or forcing 14 rigid turns, the agent talks naturally like ChatGPT:
-
-- **Hard UX Rule:** Ask **at most 1–2 short questions per message** (randomly 1 or 2, whichever feels natural — **never** 3+ questions in one turn!).
-- **Core fields (before drafting JD):** `title`, `company_name`, `location`, `seniority_level` *(plus `employment_type` & `work_arrangement` if mentioned)*.
-- **Richness fields (collected naturally in 1–2 questions at a time, skip allowed):** `experience_years`, `required_skills`, `education`, `salary_range`, `soft_skills`, `company_culture`, `work_hour_flexibility`, `benefits_perks`.
-- **PDF / DOCX shortcut:** If an uploaded brief already contains most fields, the agent calls `update_job_details` + `generate_jd_bundle` immediately (**0 unnecessary questions**!).
-- **Eager override:** If the recruiter says *"just generate the JD now"* once core fields are present, the agent drafts immediately!
-
----
-
-## 6. Persistent Tabbed Canvas (`CanvasPanel` Schema)
-
-Replace single-mode `preview_panel_mode: "none" | "jd" | "banner"` with a **ChatGPT-Canvas-style tabbed projection** (computed on response, zero duplicated checkpoint HTML!):
-
-```python
-class CanvasPanel(BaseModel):
-    active_tab: Literal["none", "jd", "banner", "export"] = "none"
-    available_tabs: list[Literal["jd", "banner", "export"]] = Field(default_factory=list)
-    jd: dict[str, Any] | None = None      # selected_format, available_formats, draft_jd, knockout_questions, tags, diff_preview
-    banner: dict[str, Any] | None = None  # banner_url, social_image_url, banner_input, notices, is_banner_stale
-    export: dict[str, Any] | None = None  # json_ld, share_links, markdown, html
-```
-
-- Whenever `generate_jd_bundle` or `edit_jd_draft` runs → `active_tab = "jd"` (and `"jd"` appears in `available_tabs`).
-- Whenever `render_job_banners` runs → `active_tab = "banner"`.
-- Whenever `build_export_pack` or `save_and_publish_job` runs → `active_tab = "export"`.
-- **Recruiter can click between `JD` | `Banner` | `Export` tabs anytime** without interrupting the chat!
-- If the recruiter edits salary while viewing `Banner`, the UI shows a subtle **`"Outdated — Update banner"`** badge (`is_banner_stale=True`) instead of locking them out!
-
----
-
-## 7. Safety, Rate-Limit & Cost Controls
-
-| Risk | How Pure Canvas Agent Protects Against It |
+### Files Updated in Canvas Phase
+| File | What Changed |
 | :--- | :--- |
-| **Infinite tool loop / runaway Groq cost** | `recursion_limit = 10` + `MAX_SCRAPE_ATTEMPTS = 2` + clear prompt rule to call 1 tool step at a time |
-| **Unintended Cloudflare FLUX.2 spend** | `render_job_banners` runs **only** when recruiter explicitly asks in chat (e.g. *"banner banao"*, *"use defaults"*); style tweaks reuse `raw_scene_file_id` |
-| **Accidental DB publish** | `save_and_publish_job` runs **only** when recruiter explicitly asks to save/publish in chat |
-| **Cross-tenant data leak / prompt injection** | Tenant IDs & DB session injected via `RunnableConfig`, never LLM tool args; SQL `WHERE company_id = ...` + fail-closed `rowcount != 1` |
-| **Checkpoint bloat** | `add_bounded_messages(MAX=24)` (never splits tool-call pairs); **zero raw PNG/PDF bytes** in checkpoints |
-| **Stale `AIMessage(tool_calls)` on error** | ToolNode returns structured error JSON `{"ok": False, "error": "..."}` so the agent recovers gracefully instead of crashing the thread |
-| **Local `llama_cpp` `json_schema` 500 error** | Cloud-first fallback `Groq → Gemini → Ollama → HF` already fixed in `app/core/llm.py` |
-| **Banner draft survives 4–5+ days** | Dual-project Appwrite Option A (Project 1: `banners`/`social`, Project 2: `docs`/`logos`) + 14–30 day orphan TTL job (Phase 5/6) |
+| [job_schemas.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/schemas/job_schemas.py) | Added optional `education` & `work_hour_flexibility` to `JobDetails` (`job_details_json` JSONB — zero migration needed) |
+| [chat_schemas.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/schemas/chat_schemas.py) | Added tabbed `CanvasPanel(active_tab, available_tabs, jd, banner, export)` on `ChatResponse` (kept `PreviewPanel` compatible) |
+| [export_service.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/services/export_service.py) | Generates text-based `whatsapp` & `x` share links even when `job_url=None` (`linkedin` only with valid public URL) |
+| [banner_schemas.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/schemas/banner_schemas.py) | Added `logo_source`, `use_random_color`, `font_family max_length=50`, and `scene_hint max_length=250` |
+| [banner_service.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/services/banner_service.py) | Universal industry-accurate prompt receiving `company_name`, `skills`, and `scene_hint` (zero hardcoded role dicts; plain color words) |
+| [state.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/state.py) | `active_tab`, `add_bounded_messages(24)`, `merge_dict`, `build_thread_id` (dead imports removed) |
+| [prompts.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/prompts.py) | `CANVAS_AGENT_PROMPT` (guided flow, 1–2 Qs/turn, Option A, `work_arrangement` rule, LPA rule, `scene_hint`, honest `403`, `as_draft`), rich `SYNTHESIS_PROMPT` (5 knockouts), concise `DIFF_EDIT_PROMPT` |
+| [tools.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/tools.py) | 8 tenant-safe tools returning `Command(update=...)` + all `/ponytail-review` fixes (`12/12`) |
+| [nodes.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/nodes.py) | Lean ~105-line `canvas_agent_node` (compact `<workspace_state>` incl. `knockout_questions`, `parsed_doc_text[:12000]`, LLM outage guard) |
+| [workflow.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/app/graphs/workflow.py) | 2-node `StateGraph` + `build_canvas_panel()` + `create_postgres_checkpointer()` |
+| [test_langgraphs_services.py](file:///c:/CODER%20KA%20ADDA/Job%20Description%20Generator%20Using%20AI/tests/test_langgraphs_services.py) | Comprehensive Canvas tool & end-to-end 2-node `ToolNode` tests (`31/31` total pytest passing) |
+
+### The 8 Implemented Tools (`app/graphs/tools.py`)
+1. **`update_job_details`** — Partial merge, validates salary bounds, `clear_fields` clears `salary_range` + `min_salary`/`max_salary` & `key_responsibilities`, returns `missing_core_fields` & `missing_recommended_fields`.
+2. **`generate_jd_bundle`** — Requires core fields; enforces **3 formats** + **EXACT 5 knockout questions**; retries **only** on `(ValidationError, ValueError)` (never stalls on timeouts); clears stale `export_bundle`.
+3. **`select_jd_format`** — `0` LLM calls; switches Canvas format tab; warns on unsaved earlier edit; clears stale `export_bundle`.
+4. **`edit_jd_draft`** — Normalized validated diff edit; flags `is_banner_stale` (+ `needs_new_scene` for `title`/`department`/`location`); clears stale `export_bundle`.
+5. **`scrape_company_branding`** — IP-pinned SSRF-safe; `MAX_SCRAPE_ATTEMPTS = 2`; **never leaks default `BrandPalette` on `HTTP 403`/`is_scraped=False`**; keeps uploaded `logo_file_id` (`logo_source="upload"`) sticky!
+6. **`render_job_banners`** — Validates `BannerToolInput` + logo switch; `use_random_color` skips scraped palette; `scene_hint` forces fresh scene with recruiter's vibe; reuses `raw_scene_file_id` on style tweaks; cleans replaced draft files; clears stale `export_bundle`.
+7. **`build_export_pack`** — Merges live `state["job_details"]` over `bundle["job_details"]`; works **with or without banner**; returns `json_ld` (no fake homepage `url`) + `whatsapp` & `x` links.
+8. **`save_and_publish_job(as_draft=False)`** — Fail-closed tenant scope + `conversation_id` UUID check + non-empty HTML/MD guard + blocks silent `COMPLETED → DRAFT` downgrade + always builds fresh `export_bundle` on publish + SQL `ON CONFLICT ... WHERE company_id == ...` + fail-closed `rowcount != 1` + **C1-safe** `owns_transaction` post-commit `raw_scene_file_id` cleanup *(never deletes `raw_scene` on `as_draft=True`!)*.
 
 ---
 
-## 8. Migration Map (How Small Is the Refactor?)
+## 4. Safety & Reliability Summary (All Verified)
 
-| Layer | Action | Files |
-| :--- | :---: | :--- |
-| **Phase 1–3 Services & Models** | **Keep 98% untouched** | `config.py`, `llm.py`, `storage.py`, `parser_service.py`, `scraper_service.py`, `banner_service.py`, SQLAlchemy models |
-| **Small targeted tweaks** | **~15 lines** | `job_schemas.py` (`education`, `work_hour_flexibility`), `export_service.py` (text-based `whatsapp` + `x` share links without `job_url`), `chat_schemas.py` (`CanvasPanel`) |
-| **Graph Engine (`app/graphs/`)** | **Simplify dramatically** *(deletes ~500 lines of rigid routing/interrupt code!)* | `state.py` (keep `merge_dict`, `add_bounded_messages`, `build_thread_id`; drop `current_phase`/`intent` lock fields), `prompts.py` (1 crisp `CANVAS_AGENT_PROMPT` + `SYNTHESIS_PROMPT` + `DIFF_EDIT_PROMPT`), `tools.py` (7 tools), `workflow.py` (2-node `canvas_agent` ⇄ `canvas_tools`) |
-| **Tests** | **Reuse schema/scraper/storage tests + update graph tests** | Keep 26 existing tests (`job_schemas`, `scraper_service`, `storage_service`); replace phase-locked graph tests with Canvas flow tests |
+- **Multi-tenant security:** `company_id`, `user_id`, `conversation_id`, and `db` come strictly from `RunnableConfig["configurable"]` / `InjectedState` (never LLM tool args).
+- **Checkpoint hygiene:** `add_bounded_messages(24)` never splits tool-call pairs; zero raw PNG/PDF bytes stored; `LANGGRAPH_STRICT_MSGPACK=true` passes with zero warnings.
+- **No stale drift:** Every JD/format/banner update clears `export_bundle=None`; publish always rebuilds export from merged live `job_details`.
+- **Test baseline:** `python -m pytest -v -W error::DeprecationWarning` → **`31 passed in 27.51s`** (15 job schemas + 5 Canvas graph + 8 scraper + 3 dual-project storage).
 
 ---
 
-## 9. Decision Log & Remaining Question Before Coding
+## 5. Phase 5 Handoff Checklist (What's Next)
 
-| Decision | Status | Why |
-| :--- | :---: | :--- |
-| Pure ChatGPT Canvas style (zero forced phases / `interrupt()` traps) | **✅ Locked** | Matches user's exact ChatGPT-style vision |
-| Zero action buttons — 100% chat-driven (`📎` attach only for files) | **✅ Locked** | AI asks everything in chat; recruiter replies normally in chat |
-| Smart Canvas (max 1–2 natural questions/turn w/ skip → JD → Banner only on request) | **✅ Locked** | Feels natural like ChatGPT; never dumps 3–4 questions at once |
-| Reuse Phase 1–3 services + Dual-Project Appwrite | **✅ Locked** | Zero wasted work; drafts survive 4–5+ days |
-| Persistent tabbed `CanvasPanel` (`JD` · `Banner` · `Export`) | **Proposed** | Lets user inspect any artifact anytime |
-| Tenant IDs & `db` via `RunnableConfig` / `InjectedState` (never LLM args) | **Mandatory** | Prevents prompt-injection cross-tenant writes |
-| **Q3 — Topic Scope:** Option A (strict recruitment-only redirect) | **✅ Locked** | Lowest token cost & focused UX; Option B (flexible HR tips helper) deferred for future |
+Yes — **100% ready to start Phase 5!** Remaining items to wire:
 
-### Status
-Blueprint is **100% locked and ready** — awaiting your go-ahead before implementing any Python code.
-
-1. Implement the lean 2-node Canvas graph (`app/graphs/`) reusing Phase 1–3 services + add `select_jd_format` (`0` extra synth cost) + update `job_schemas.py` (`education`, `work_hour_flexibility`), `export_service.py` (`whatsapp`/`x` links), and `chat_schemas.py` (`CanvasPanel`).
-2. Test live end-to-end with the upgraded CLI (`scratch/chat_cli.py`).
-3. Move straight to **Phase 5** (FastAPI `chat_routes.py`, `upload_routes.py`, `lifespan` `AsyncPostgresSaver`, `SELECT ... FOR UPDATE`, Alembic migration).
+1. **FastAPI Lifespan (`app/main.py`):**
+   - Set `asyncio.WindowsSelectorEventLoopPolicy()` on Windows Python 3.12.
+   - Initialize `AsyncPostgresSaver` once via `create_postgres_checkpointer()` and compile `build_recruiter_graph(checkpointer=saver)` onto `app.state`.
+2. **Auth Routes & Services:** Finish reviewing/wiring untracked `app/auth/auth_routes.py` & `app/auth/auth_services.py`.
+3. **Chat Route (`POST /api/v1/chat`):**
+   - Verify JWT + `Conversation` tenant/user ownership (`SELECT ... FOR UPDATE` per-conversation concurrency lock!).
+   - Pass `configurable={"thread_id": build_thread_id(company_id, conv_id), "company_id": ..., "user_id": ..., "db": db}`.
+   - Return `canvas: build_canvas_panel(state)` + `bot_message` + synced `Conversation.current_phase`.
+   - **If caller owns DB tx (`db.in_transaction() == True`):** delete `raw_scene_file_id` **after** `await db.commit()` succeeds (C1 contract!).
+   - Optional: pass `JobRecord.created_at` into export once persisted.
+4. **Upload Route (`POST /api/v1/upload`):**
+   - PDF/DOCX → `parser_service` → Appwrite Project 2 (`docs`) → pass `parsed_doc_text` into graph state.
+   - Logo image → Appwrite Project 2 (`logos`) → update `brand_details: {"logo_file_id": id, "logo_source": "upload"}` (delete previous `logo_file_id` if replacing).
+5. **Job / Conversation CRUD Routes + Alembic Migration:**
+   - Generate Alembic migration covering `job_banners` new columns (`social_image_url`, `social_file_id`, `social_scene_prompt`).
+   - Optional: `GET /api/v1/jobs`, `PATCH /api/v1/jobs/{id}`, `GET /api/v1/conversations`.
+6. **Phase 5/6 Ops & Integration Tests:**
+   - 14–30 day Appwrite orphan TTL cleanup job (uses `Query.equal('folder', ['social/'])` **with trailing slash**; 7d for `raw_scene`, cleans dropped `SKIP` logos / partial Asset B failures).
+   - Live `AsyncPostgresSaver` startup/resume/shutdown test + real SQL rollback test.
+   - Optional: background sidebar conversation title generator using local `HF` (`~6` tokens) with Groq fallback.
+   - Infra: container egress firewall rules (defense-in-depth alongside IP-pinned scraper).
 
 ---
 
-> **Ponytail Note:** Design blueprint only — **zero Python code modified**. Main risk to verify during implementation: Groq `openai/gpt-oss-120b` tool-calling reliability with 7 bound tools (`bind_tools` + `Command(update=...)` state updates inside LangGraph `ToolNode`).
+> **Ponytail Note:** Doc updated to match exact implemented code (`31/31` pytest verified). Recommend committing current changes to a new branch (`git checkout -b feat/phase-4-canvas-agent`) before starting Phase 5!

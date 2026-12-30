@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     # LLM API
     GROQ_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
+    FREE_LLM_API_KEY: str = ""
 
     # LLM MODELS
     GROQ_MODELS: str = "llama-3.3-70b-versatile"
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     HF_MODELS: str = "Qwen3.5-2B"
     HF_BASE_URL: str = "http://localhost:8000/v1"
+    FREE_LLM_API_BASE_URL: str = "http://127.0.0.1:31415/v1"
     USE_LOCAL_HF_GREETING: bool = True
 
     # DATABASE

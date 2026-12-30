@@ -3,8 +3,6 @@ from typing import Annotated, Any, Literal, TypedDict
 from langchain_core.messages import BaseMessage, ToolMessage
 from langgraph.graph.message import add_messages
 
-from app.schemas.enums import BrandingChoiceEnum, JDFormatEnum, PhaseEnum
-
 MAX_CHECKPOINT_MESSAGES = 24
 
 
@@ -22,8 +20,8 @@ def add_bounded_messages(left: list[BaseMessage] | None, right: Any) -> list[Bas
 def merge_dict(left: dict[str, Any] | None, right: dict[str, Any] | None) -> dict[str, Any]:
     """
     Safe dict reducer:
-    - right is None  -> full reset to {} (e.g. SCRAPE -> Use defaults/SKIP)
-    - key: None      -> delete that key explicitly (prevents stale ghost values)
+    - right is None -> full reset to {} (e.g. SKIP defaults)
+    - key: None     -> delete that key explicitly (no stale ghost values)
     """
     if right is None:
         return {}
@@ -46,37 +44,29 @@ class ConversationalJobState(TypedDict, total=False):
     conversation_id: str
     company_id: str
     user_id: str
-    user_name: str  # From User.full_name for personalized greeting
+    user_name: str
 
-    # Conversation window (bounded in checkpoints; full audit log lives in messages DB table)
+    # Bounded conversation window (full audit log lives in messages DB table)
     messages: Annotated[list[BaseMessage], add_bounded_messages]
 
-    # Routing & UI projection (store plain strings so LangGraph strict msgpack stays happy)
+    # Live Canvas projection (plain strings keep LANGGRAPH_STRICT_MSGPACK happy)
+    active_tab: Literal["none", "jd", "banner", "export"]
     current_phase: str
-    is_off_topic: bool
-    intent: Literal["greeting", "jd_flow", "back_to_job_details", "banner", "export"]
     bot_message: str
-    options: list[str]
-    preview_panel_mode: Literal["none", "jd", "banner"]
 
-    # QUESTIONING
+    # Role intake & JD Canvas
     job_details: Annotated[dict[str, Any], merge_dict]
-    missing_fields: list[str]
-    parsed_doc_text: str | None  # Cleared immediately after slot extraction
-
-    # PREVIEW (HITL #1)
+    parsed_doc_text: str | None
     selected_format: str | None
-    active_bundle: dict[str, Any] | None  # CompleteJobBundle.model_dump(mode="json")
-    diff_preview: dict[str, Any] | None   # DiffPreview.model_dump(mode="json")
-    pending_edit_instruction: str | None
+    active_bundle: dict[str, Any] | None
+    diff_preview: dict[str, Any] | None
     has_unsaved_format_edit: bool
 
-    # BANNER (Scrapling tool + HITL #2 + backward-jump sync)
+    # Branding & Banner Canvas
     branding_mode: str | None
-    brand_details: Annotated[dict[str, Any], merge_dict]  # BrandDetails + logo_file_id
-    banner_input: dict[str, Any] | None  # BannerToolInput.model_dump(mode="json")
-    tool_attempts: int  # Max 2 scrape calls per conversation
-    banner_route: Literal["tools", "render", "ask_user"]
+    brand_details: Annotated[dict[str, Any], merge_dict]
+    banner_input: dict[str, Any] | None
+    tool_attempts: int
     is_banner_stale: bool
     needs_new_scene: bool
 
@@ -85,11 +75,11 @@ class ConversationalJobState(TypedDict, total=False):
     banner_file_id: str | None
     social_image_url: str | None
     social_file_id: str | None
-    raw_scene_file_id: str | None  # Deleted after final DB commit
+    raw_scene_file_id: str | None
     social_scene_prompt: str | None
     font_notice: str | None
     color_notice: str | None
 
-    # COMPLETED
-    export_bundle: dict[str, Any] | None  # ExportBundle.model_dump(mode="json")
+    # Export & persisted DB record
+    export_bundle: dict[str, Any] | None
     job_id: str | None

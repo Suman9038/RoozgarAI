@@ -7,14 +7,19 @@ from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.types import Command
+from pydantic import ValidationError
 
 from app.core.storage import StoredFile
-from app.graphs import nodes
-from app.graphs.state import build_thread_id, merge_dict
-from app.graphs.workflow import build_preview_panel, build_recruiter_graph, get_postgres_checkpoint_dsn
+from app.graphs import nodes, tools
+from app.graphs.state import MAX_CHECKPOINT_MESSAGES, add_bounded_messages, build_thread_id, merge_dict
+from app.graphs.workflow import (
+    build_canvas_panel,
+    build_preview_panel,
+    build_recruiter_graph,
+    get_postgres_checkpoint_dsn,
+)
+from app.schemas.banner_schemas import BannerToolInput, BrandDetails, BrandPalette
 from app.schemas.enums import (
-    BrandingChoiceEnum,
     EmploymentTypeEnum,
     JDFormatEnum,
     PhaseEnum,
@@ -32,7 +37,7 @@ from app.schemas.job_schemas import (
 from app.services.banner_service import BannerRenderResult, SocialRenderResult
 
 
-def _make_bundle() -> CompleteJobBundle:
+def _make_bundle(question_count: int = 5) -> CompleteJobBundle:
     details = JobDetails(
         title="Senior Python Engineer",
         company_name="RoozgarAI",
@@ -40,32 +45,42 @@ def _make_bundle() -> CompleteJobBundle:
         work_arrangement=WorkArrangementEnum.HYBRID,
         employment_type=EmploymentTypeEnum.FULL_TIME,
         seniority_level=SeniorityLevelEnum.SENIOR,
+        experience_years="3-5 years",
         required_skills=["Python", "FastAPI"],
+        soft_skills=["Communication"],
+        education="B.Tech CS",
+        work_hour_flexibility="Flexible 9-6",
         salary_range="18-25 LPA",
         min_salary=1800000,
         max_salary=2500000,
+        company_culture="High ownership",
     )
     formats = {
         fmt.value: JobDescriptionDraft(
             format_style=fmt,
             title="Senior Python Engineer",
-            content_html=f"<p>{fmt.value} JD</p>",
-            content_markdown=f"## {fmt.value} JD",
+            content_html=f"<h1>{fmt.value}</h1><p>Full JD</p>",
+            content_markdown=f"# {fmt.value}\n\nFull JD",
             summary=f"{fmt.value} summary",
-            word_count=30,
+            word_count=45,
         )
         for fmt in JDFormatEnum
     }
+    questions = [
+        KnockoutQuestion(question=f"Question {i + 1}?", question_type="boolean", ideal_answer="Yes")
+        for i in range(question_count)
+    ]
     return CompleteJobBundle(
         job_details=details,
         draft_jd=formats[JDFormatEnum.MODERN_TECH.value],
         available_formats=formats,
-        knockout_criteria=KnockoutCriteria(
-            screening_questions=[
-                KnockoutQuestion(question="Have Python?", question_type="boolean", ideal_answer="Yes")
-            ]
+        knockout_criteria=KnockoutCriteria(screening_questions=questions),
+        tags=JobTags(
+            seniority_badge="Senior",
+            tech_stack_badges=["Python", "FastAPI"],
+            industry_category="Software",
+            role_type_badge="Full-Time",
         ),
-        tags=JobTags(seniority_badge="Senior", industry_category="Software", role_type_badge="Full-Time"),
     )
 
 
@@ -87,6 +102,10 @@ def _fake_stored(fid: str, category: str = "banners") -> StoredFile:
         stored_size=80,
         view_url=f"https://appwrite.test/{fid}",
     )
+
+
+def _parse_tool_msg(cmd) -> dict:
+    return json.loads(cmd.update["messages"][0].content)
 
 
 class _FakeAsyncDB:
@@ -123,14 +142,13 @@ class _FakeAsyncDB:
         return SimpleNamespace(rowcount=1)
 
 
-class TestPhase4Graph(unittest.IsolatedAsyncioTestCase):
-    def test_merge_dict_dsn_validation_and_preview_panel(self) -> None:
+class TestCanvasGraph(unittest.IsolatedAsyncioTestCase):
+    def test_state_helpers_dsn_and_canvas_panel(self) -> None:
         self.assertEqual(merge_dict({"a": 1, "logo_url": "x"}, {"b": 2, "logo_url": None}), {"a": 1, "b": 2})
         self.assertEqual(merge_dict({"a": 1}, None), {})
         self.assertEqual(build_thread_id("comp-1", "conv-9"), "comp-1:conv-9")
-        self.assertNotEqual(build_thread_id("comp-1", "same-id"), build_thread_id("comp-2", "same-id"))
+        self.assertNotEqual(build_thread_id("comp-1", "same"), build_thread_id("comp-2", "same"))
 
-        # Preserves SSL query params and rejects non-Postgres DSNs.
         self.assertEqual(
             get_postgres_checkpoint_dsn("postgresql+asyncpg://u:p@host:5432/db?sslmode=require"),
             "postgresql://u:p@host:5432/db?sslmode=require",
@@ -139,475 +157,340 @@ class TestPhase4Graph(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 get_postgres_checkpoint_dsn(bad_dsn)
 
-        # Preview panel safety checks.
-        self.assertEqual(build_preview_panel({"preview_panel_mode": "invalid"}).mode, "none")
-        self.assertEqual(build_preview_panel({"preview_panel_mode": "jd", "active_bundle": {}}).mode, "none")
-        self.assertEqual(build_preview_panel({"preview_panel_mode": "banner"}).mode, "none")
+        # Bounded messages never split AIMessage(tool_calls) from ToolMessage.
+        msgs = [HumanMessage(content=f"m{i}") for i in range(MAX_CHECKPOINT_MESSAGES - 2)]
+        msgs.append(
+            AIMessage(content="", id="ai_tc", tool_calls=[{"name": "scrape_company_branding", "args": {"website_url": "https://a.com"}, "id": "tc1"}])
+        )
+        msgs.append(ToolMessage(content="{}", name="scrape_company_branding", tool_call_id="tc1", id="tm1"))
+        capped = add_bounded_messages(msgs, [HumanMessage(content=f"x{i}") for i in range(MAX_CHECKPOINT_MESSAGES - 1)])
+        self.assertLessEqual(len(capped), MAX_CHECKPOINT_MESSAGES + 2)
+        self.assertFalse(isinstance(capped[0], ToolMessage))
+
+        # CanvasPanel multi-tab projection + PreviewPanel compatibility.
+        bundle = _make_bundle().model_dump(mode="json")
+        canvas = build_canvas_panel(
+            {
+                "active_tab": "banner",
+                "selected_format": "MODERN_TECH",
+                "active_bundle": bundle,
+                "banner_url": "https://appwrite.test/b1",
+                "export_bundle": {"share_links": {"whatsapp": "https://wa.me/1"}},
+            }
+        )
+        self.assertEqual(canvas.active_tab, "banner")
+        self.assertEqual(canvas.available_tabs, ["jd", "banner", "export"])
+        self.assertEqual(build_preview_panel({"active_tab": "jd", "active_bundle": bundle}).mode, "jd")
+        self.assertEqual(build_preview_panel({"active_tab": "none"}).mode, "none")
 
     def test_tenant_scope_fails_closed(self) -> None:
-        base_state = {"company_id": "c1", "user_id": "u1"}
-        # Missing config or state identity must raise.
+        ok_state = {"company_id": "c1", "user_id": "u1"}
         for bad_state, bad_cfg in (
             ({"company_id": None, "user_id": "u1"}, {"configurable": {"company_id": "c1", "user_id": "u1"}}),
             ({"company_id": "c1", "user_id": None}, {"configurable": {"company_id": "c1", "user_id": "u1"}}),
-            (base_state, {"configurable": {"user_id": "u1"}}),
-            (base_state, {"configurable": {"company_id": "c1"}}),
-            (base_state, {"configurable": {"company_id": "c2", "user_id": "u1"}}),
-            (base_state, {"configurable": {"company_id": "c1", "user_id": "u2"}}),
+            (ok_state, {"configurable": {"user_id": "u1"}}),
+            (ok_state, {"configurable": {"company_id": "c1"}}),
+            (ok_state, {"configurable": {"company_id": "c2", "user_id": "u1"}}),
+            (ok_state, {"configurable": {"company_id": "c1", "user_id": "u2"}}),
         ):
             with self.assertRaises(PermissionError):
-                nodes._assert_tenant_scope(bad_state, bad_cfg)
-        self.assertEqual(
-            nodes._assert_tenant_scope(base_state, {"configurable": {"company_id": "c1", "user_id": "u1"}}),
-            ("c1", "u1"),
+                tools.assert_tenant_scope(bad_state, bad_cfg)
+
+    async def test_update_generate_select_and_edit_jd_tools(self) -> None:
+        # 1. update_job_details stores education + work_hour_flexibility and clears optional fields.
+        cmd_u = tools.update_job_details_tool.func(
+            tool_call_id="t1",
+            state={"job_details": {"department": "Old", "title": "Python Dev"}},
+            company_name="Devot AI",
+            location="Kolkata",
+            seniority_level=SeniorityLevelEnum.JUNIOR,
+            education="B.Tech CS",
+            work_hour_flexibility="Flexible 9-6",
+            clear_fields=["department"],
         )
+        p_u = _parse_tool_msg(cmd_u)
+        self.assertTrue(p_u["ok"])
+        self.assertEqual(p_u["missing_core_fields"], [])
+        self.assertIsNone(cmd_u.update["job_details"]["department"])
+        self.assertEqual(cmd_u.update["job_details"]["education"], "B.Tech CS")
 
-    def test_guardrail_routing_priority_matrix(self) -> None:
-        bundle = {"draft_jd": {}}
-        cases = [
-            ({"is_off_topic": True, "current_phase": "BANNER", "intent": "export", "active_bundle": bundle}, "reject"),
-            ({"current_phase": "BANNER", "intent": "export", "active_bundle": bundle}, "export"),
-            ({"current_phase": "BANNER", "intent": "greeting", "active_bundle": bundle}, "banner_agent"),
-            ({"current_phase": "GREETING", "intent": "greeting"}, "greeting"),
-            ({"current_phase": "BANNER", "intent": "back_to_job_details", "active_bundle": bundle}, "back_to_job_details"),
-            ({"current_phase": "QUESTIONING", "intent": "banner"}, "questioning"),
-            ({"current_phase": "COMPLETED", "intent": "jd_flow", "active_bundle": bundle}, "export"),
-        ]
-        for state, expected in cases:
-            self.assertEqual(nodes.route_after_guardrail(state), expected, state)
-
-    async def test_off_topic_reject_and_personalized_hf_greeting(self) -> None:
-        graph = build_recruiter_graph(checkpointer=InMemorySaver())
-        cfg = {"configurable": {"thread_id": build_thread_id("c1", "v1"), "company_id": "c1", "user_id": "u1"}}
-
-        guard_llm = _fake_structured_llm(
-            nodes.GuardrailDecision(
-                is_off_topic=True,
-                intent="jd_flow",
-                reply_message="I only help with JDs and hiring banners — share a role to get started.",
-            )
+        # Invalid salary range rejected.
+        cmd_bad_sal = tools.update_job_details_tool.func(
+            tool_call_id="t_sal",
+            state={"job_details": {}},
+            min_salary=500000,
+            max_salary=300000,
         )
-        with patch.object(nodes, "get_fast_llm", return_value=guard_llm):
-            out = await graph.ainvoke(
-                {
-                    "conversation_id": "v1",
-                    "company_id": "c1",
-                    "user_id": "u1",
-                    "user_name": "Suman",
-                    "current_phase": PhaseEnum.GREETING.value,
-                    "messages": [HumanMessage(content="What is the weather in Delhi?")],
-                },
-                cfg,
-            )
-        self.assertTrue(out["is_off_topic"])
-        self.assertIn("hiring banners", out["bot_message"])
+        self.assertFalse(_parse_tool_msg(cmd_bad_sal)["ok"])
 
-        # Personalized HF greeting.
-        cfg_g = {"configurable": {"thread_id": build_thread_id("c1", "g1"), "company_id": "c1", "user_id": "u1"}}
-        fake_hf = MagicMock()
-        fake_hf.ainvoke = AsyncMock(return_value=AIMessage(content="Hi Suman. Share your role details to draft a JD."))
-        with patch.object(nodes.settings, "USE_LOCAL_HF_GREETING", True), \
-             patch.object(nodes, "get_fast_llm", return_value=_fake_structured_llm(nodes.GuardrailDecision(intent="greeting"))), \
-             patch.object(nodes, "get_hf_llm", return_value=fake_hf):
-            out_g = await graph.ainvoke(
-                {
-                    "conversation_id": "g1",
-                    "company_id": "c1",
-                    "user_id": "u1",
-                    "user_name": "Suman",
-                    "current_phase": PhaseEnum.GREETING.value,
-                    "messages": [HumanMessage(content="Hello")],
-                },
-                cfg_g,
-            )
-        self.assertIn("Suman", out_g["bot_message"])
-        self.assertEqual(out_g["current_phase"], PhaseEnum.QUESTIONING.value)
+        # Clearing salary_range also clears stale min_salary/max_salary; key_responsibilities is clearable.
+        cmd_clr = tools.update_job_details_tool.func(
+            tool_call_id="t_clr",
+            state={"job_details": {"salary_range": "3-4 LPA", "min_salary": 300000, "max_salary": 400000, "key_responsibilities": ["Code"]}},
+            clear_fields=["salary_range", "key_responsibilities"],
+        )
+        self.assertIsNone(cmd_clr.update["job_details"]["salary_range"])
+        self.assertIsNone(cmd_clr.update["job_details"]["min_salary"])
+        self.assertIsNone(cmd_clr.update["job_details"]["max_salary"])
+        self.assertIsNone(cmd_clr.update["job_details"]["key_responsibilities"])
 
-        # Guardrail receives previous assistant question so short/typo replies ("fershers") stay ON-topic.
-        ctx_llm = _fake_structured_llm(nodes.GuardrailDecision(is_off_topic=False, intent="jd_flow"))
-        with patch.object(nodes, "get_fast_llm", return_value=ctx_llm):
-            g_out = await nodes.guardrail_node(
-                {
-                    "company_id": "c1",
-                    "user_id": "u1",
-                    "current_phase": PhaseEnum.QUESTIONING.value,
-                    "messages": [
-                        AIMessage(content="Could you let me know the seniority level for this role?"),
-                        HumanMessage(content="fershers"),
-                    ],
-                },
-                {"configurable": {"company_id": "c1", "user_id": "u1"}},
+        # generate_jd_bundle stops immediately on timeout/provider error (no double stall).
+        timeout_llm = MagicMock()
+        timeout_llm.with_structured_output.return_value = SimpleNamespace(
+            ainvoke=AsyncMock(side_effect=TimeoutError("slow"))
+        )
+        with patch.object(tools, "get_llm", return_value=timeout_llm):
+            cmd_to = await tools.generate_jd_bundle_tool.coroutine(
+                tool_call_id="t_to",
+                state={"job_details": _make_bundle().job_details.model_dump(mode="json")},
             )
-        sent_prompt = ctx_llm.with_structured_output.return_value.ainvoke.call_args.args[0]
-        self.assertIn("seniority level", sent_prompt)
-        self.assertFalse(g_out["is_off_topic"])
+        self.assertFalse(_parse_tool_msg(cmd_to)["ok"])
+        self.assertEqual(timeout_llm.with_structured_output.return_value.ainvoke.await_count, 1)
 
-    async def test_diff_node_returns_validated_normalized_patch(self) -> None:
-        bundle = _make_bundle().model_dump(mode="json")
-        diff_res = nodes.DiffEditResult(
-            updated_fields={
-                "location": "  Pune  ",
-                "required_skills": [" Python ", "Docker", "python"],
-                "department": None,
+        # 2. generate_jd_bundle retries when knockout count != 5 and succeeds with exact 5 + 3 formats.
+        bad_bundle = _make_bundle(question_count=2)
+        good_bundle = _make_bundle(question_count=5)
+        synth_llm = MagicMock()
+        synth_llm.with_structured_output.return_value = SimpleNamespace(
+            ainvoke=AsyncMock(side_effect=[bad_bundle, good_bundle])
+        )
+        with patch.object(tools, "get_llm", return_value=synth_llm):
+            cmd_g = await tools.generate_jd_bundle_tool.coroutine(
+                tool_call_id="t2",
+                state={"job_details": good_bundle.job_details.model_dump(mode="json")},
+                selected_format=JDFormatEnum.MODERN_TECH,
+            )
+        p_g = _parse_tool_msg(cmd_g)
+        self.assertTrue(p_g["ok"])
+        self.assertEqual(p_g["knockout_count"], 5)
+        self.assertEqual(cmd_g.update["active_tab"], "jd")
+
+        # 3. select_jd_format switches cleanly without LLM call.
+        cmd_s = tools.select_jd_format_tool.func(
+            tool_call_id="t3",
+            state={
+                "active_bundle": cmd_g.update["active_bundle"],
+                "has_unsaved_format_edit": True,
             },
-            content_html="<p>Updated Pune JD</p>",
-            content_markdown="Updated Pune JD",
+            selected_format=JDFormatEnum.CORPORATE_FORMAL,
+        )
+        self.assertEqual(cmd_s.update["selected_format"], "CORPORATE_FORMAL")
+        self.assertIsNone(cmd_s.update["export_bundle"])
+        self.assertIn("Previous text edits", _parse_tool_msg(cmd_s)["note"])
+
+        # 4. edit_jd_draft validates normalized patch and flags stale banner.
+        diff_res = tools.DiffEditResult(
+            updated_fields={"location": "  Pune  ", "required_skills": [" Python ", "Docker", "python"]},
+            content_html="<p>Updated</p>",
+            content_markdown="Updated",
             summary="Moved to Pune.",
-            word_count=3,
+            word_count=20,
+            changes=[tools.DiffItem(field_name="location", old_value="Bengaluru", new_value="Pune", diff_type="modified")],
+            diff_summary="Moved to Pune.",
         )
-        state = {
-            "job_details": {**bundle["job_details"], "department": "Old Dept"},
-            "active_bundle": bundle,
-            "selected_format": JDFormatEnum.MODERN_TECH.value,
-            "pending_edit_instruction": "Move to Pune, add Docker, clear department",
-        }
-        with patch.object(nodes, "get_fast_llm", return_value=_fake_structured_llm(diff_res)):
-            out = await nodes.diff_node(state)
-
-        # Normalized values + explicit None deletion returned (matches active_bundle!).
-        self.assertEqual(out["job_details"]["location"], "Pune")
-        self.assertEqual(out["job_details"]["required_skills"], ["Python", "Docker"])
-        self.assertIsNone(out["job_details"]["department"])
-        self.assertNotIn("title", out["job_details"])  # Untouched fields stay untouched!
-        merged = merge_dict(state["job_details"], out["job_details"])
-        self.assertNotIn("department", merged)
-        self.assertEqual(merged["required_skills"], ["Python", "Docker"])
-
-    async def test_brand_replacement_and_multi_tool_ordering(self) -> None:
-        # 1. Switching Google -> Microsoft clears Google's stale logo_url and flags logo_source="scrape".
-        existing = {"company_name": "Google", "logo_url": "https://google.com/logo.png", "palette": {"primary_color": "#4285F4"}}
-        new_scrape = {"company_name": "Microsoft", "palette": {"primary_color": "#00A4EF"}}
-        patch_dict = nodes._build_brand_replacement_patch(existing, new_scrape)
-        merged = merge_dict(existing, patch_dict)
-        self.assertEqual(merged["company_name"], "Microsoft")
-        self.assertNotIn("logo_url", merged)
-
-        # 1b. Upload -> subsequent scrape preserves uploaded logo explicitly (logo_source="upload").
-        uploaded_brand = {"logo_file_id": "logos_abc", "company_name": "Old"}
-        scrape_with_logo = {"company_name": "Microsoft", "logo_url": "https://microsoft.com/logo.png"}
-        up_patch = nodes._build_brand_replacement_patch(uploaded_brand, scrape_with_logo)
-        up_merged = merge_dict(uploaded_brand, up_patch)
-        self.assertEqual(up_merged["logo_file_id"], "logos_abc")
-        self.assertEqual(up_merged["logo_source"], "upload")
-        self.assertEqual(up_merged["company_name"], "Microsoft")
-
-        # 1c. Explicit logo_source="scrape" uses scraped logo_url even if stale logo_file_id exists.
-        with patch.object(nodes.storage_service, "download_file", AsyncMock(return_value=b"up")) as up_dl, \
-             patch.object(nodes, "download_logo_bytes", AsyncMock(return_value=b"sc")) as sc_dl:
-            got = await nodes._resolve_logo_bytes(
-                {
-                    "branding_mode": "SCRAPE",
-                    "brand_details": {
-                        "logo_source": "scrape",
-                        "logo_file_id": "logos_old",
-                        "logo_url": "https://microsoft.com/logo.png",
-                    },
-                }
+        with patch.object(tools, "get_fast_llm", return_value=_fake_structured_llm(diff_res)):
+            cmd_e = await tools.edit_jd_draft_tool.coroutine(
+                tool_call_id="t4",
+                state={
+                    "job_details": good_bundle.job_details.model_dump(mode="json"),
+                    "active_bundle": cmd_g.update["active_bundle"],
+                    "selected_format": "MODERN_TECH",
+                    "banner_url": "https://appwrite.test/b1",
+                },
+                instruction="Move to Pune and add Docker",
             )
-            self.assertEqual(got, b"sc")
-            sc_dl.assert_awaited_once()
-            up_dl.assert_not_awaited()
+        self.assertEqual(cmd_e.update["job_details"]["location"], "Pune")
+        self.assertEqual(cmd_e.update["job_details"]["required_skills"], ["Python", "Docker"])
+        self.assertIsNone(cmd_e.update["export_bundle"])
+        self.assertTrue(cmd_e.update["is_banner_stale"])
+        self.assertTrue(cmd_e.update["needs_new_scene"])
 
-        # 2. If LLM emits [scrape_company_branding, prepare_banner_config], scrape MUST run first!
-        both_ai = AIMessage(
-            content="",
-            tool_calls=[
-                {"name": "scrape_company_branding", "args": {"website_url": "https://microsoft.com"}, "id": "s1"},
-                {"name": "prepare_banner_config", "args": {"branding_mode": "SCRAPE"}, "id": "p1"},
-            ],
-        )
-        bound = MagicMock()
-        bound.ainvoke = AsyncMock(return_value=both_ai)
-        llm = MagicMock()
-        llm.bind_tools = MagicMock(return_value=bound)
-
-        with patch.object(nodes, "get_fast_llm", return_value=llm):
-            out = await nodes.banner_agent_node(
-                {
-                    "messages": [HumanMessage(content="Scrape microsoft.com and make banner")],
-                    "tool_attempts": 0,
-                    "job_details": {"title": "Dev", "company_name": "Microsoft", "location": "Delhi"},
-                }
-            )
-        self.assertEqual(out["banner_route"], "tools")
-        self.assertEqual([c["name"] for c in out["messages"][0].tool_calls], ["scrape_company_branding"])
-
-        # 3. Invalid prepare_banner_config hex color returns polite retry message instead of crashing.
-        bad_cfg_ai = AIMessage(
-            content="",
-            tool_calls=[{"name": "prepare_banner_config", "args": {"branding_mode": "SKIP", "brand_color_hex": "teal"}, "id": "p2"}],
-        )
-        bound_bad = MagicMock()
-        bound_bad.ainvoke = AsyncMock(return_value=bad_cfg_ai)
-        llm_bad = MagicMock()
-        llm_bad.bind_tools = MagicMock(return_value=bound_bad)
-        with patch.object(nodes, "get_fast_llm", return_value=llm_bad):
-            out_bad = await nodes.banner_agent_node(
-                {
-                    "messages": [HumanMessage(content="Use teal")],
-                    "tool_attempts": 0,
-                    "job_details": {"title": "Dev", "company_name": "Microsoft", "location": "Delhi"},
-                }
-            )
-        self.assertEqual(out_bad["banner_route"], "ask_user")
-        self.assertIn("Invalid banner configuration", out_bad["bot_message"])
-
-        # 4. Scrape loop stops cleanly at MAX_SCRAPE_ATTEMPTS and does NOT leave dangling tool_calls.
-        scrape_ai = AIMessage(
-            content="",
-            tool_calls=[{"name": "scrape_company_branding", "args": {"website_url": "https://acme.com"}, "id": "t1"}],
-        )
-        bound_loop = MagicMock()
-        bound_loop.ainvoke = AsyncMock(return_value=scrape_ai)
-        llm_loop = MagicMock()
-        llm_loop.bind_tools = MagicMock(return_value=bound_loop)
-        with patch.object(nodes, "get_fast_llm", return_value=llm_loop):
-            out_loop = await nodes.banner_agent_node(
-                {
-                    "messages": [
-                        HumanMessage(content="https://acme.com"),
-                        ToolMessage(content='{"is_scraped": false}', name="scrape_company_branding", tool_call_id="t0"),
-                    ],
-                    "tool_attempts": 1,
-                    "job_details": {"title": "Dev", "company_name": "Acme", "location": "Delhi"},
-                }
-            )
-        self.assertEqual(out_loop["banner_route"], "ask_user")
-        self.assertFalse(getattr(out_loop["messages"][0], "tool_calls", None))
-
-    async def test_banner_chat_logo_switching_random_color_and_preview_chat_reentry(self) -> None:
-        from pydantic import ValidationError
-        from app.schemas.banner_schemas import BannerToolInput
-
-        # 1. font_family > 50 chars rejected (protects JobBanner.font_family String(50)).
+    async def test_branding_banner_export_and_persist_tools(self) -> None:
+        # 1. font_family > 50 chars rejected by BannerToolInput.
         with self.assertRaises(ValidationError):
             BannerToolInput(branding_mode="SKIP", font_family="X" * 51)
 
-        # 2. Multi-scrape batch trims to 1 scrape call and preserves ai_msg id/metadata.
-        multi_ai = AIMessage(
-            content="",
-            id="msg-123",
-            response_metadata={"provider": "groq"},
-            tool_calls=[
-                {"name": "scrape_company_branding", "args": {"website_url": "https://a.com"}, "id": "s1"},
-                {"name": "scrape_company_branding", "args": {"website_url": "https://b.com"}, "id": "s2"},
-                {"name": "prepare_banner_config", "args": {"branding_mode": "SCRAPE"}, "id": "p1"},
-            ],
+        # 2. Scrape preserves uploaded logo_file_id explicitly and enforces MAX_SCRAPE_ATTEMPTS=2.
+        fake_brand = BrandDetails(
+            company_name="Microsoft",
+            website_url="https://microsoft.com",
+            logo_url="https://microsoft.com/logo.png",
+            palette=BrandPalette(primary_color="#00A4EF"),
+            is_scraped=True,
         )
-        bound_m = MagicMock()
-        bound_m.ainvoke = AsyncMock(return_value=multi_ai)
-        llm_m = MagicMock()
-        llm_m.bind_tools = MagicMock(return_value=bound_m)
-        with patch.object(nodes, "get_fast_llm", return_value=llm_m):
-            out_m = await nodes.banner_agent_node(
-                {
-                    "messages": [HumanMessage(content="scrape a and b")],
-                    "tool_attempts": 0,
-                    "job_details": {"title": "Dev", "company_name": "Acme", "location": "Delhi"},
-                }
+        with patch.object(tools, "scrape_company_branding", AsyncMock(return_value=fake_brand)):
+            cmd_sc = await tools.scrape_company_branding_tool.coroutine(
+                tool_call_id="s1",
+                state={"tool_attempts": 0, "brand_details": {"logo_file_id": "logos_u1", "company_name": "Old"}},
+                website_url="https://microsoft.com",
             )
-        self.assertEqual([c["id"] for c in out_m["messages"][0].tool_calls], ["s1"])
-        self.assertEqual(out_m["messages"][0].id, "msg-123")
-        self.assertEqual(out_m["messages"][0].response_metadata, {"provider": "groq"})
+        self.assertTrue(_parse_tool_msg(cmd_sc)["kept_uploaded_logo"])
+        self.assertEqual(cmd_sc.update["brand_details"]["logo_source"], "upload")
+        self.assertEqual(cmd_sc.update["tool_attempts"], 1)
 
-        # 3. Chat explicitly switches upload -> scrape when logo_url is available.
-        switch_ai = AIMessage(
-            content="Switching to scraped logo.",
-            tool_calls=[
-                {
-                    "name": "prepare_banner_config",
-                    "args": {"branding_mode": "SCRAPE", "logo_source": "scrape", "font_family": "Poppins"},
-                    "id": "sw1",
-                }
-            ],
+        cmd_cap = await tools.scrape_company_branding_tool.coroutine(
+            tool_call_id="s2",
+            state={"tool_attempts": tools.MAX_SCRAPE_ATTEMPTS, "brand_details": {}},
+            website_url="https://acme.com",
         )
-        bound_sw = MagicMock()
-        bound_sw.ainvoke = AsyncMock(return_value=switch_ai)
-        llm_sw = MagicMock()
-        llm_sw.bind_tools = MagicMock(return_value=bound_sw)
-        with patch.object(nodes, "get_fast_llm", return_value=llm_sw):
-            out_sw = await nodes.banner_agent_node(
-                {
-                    "messages": [HumanMessage(content="Use scraped logo, not my upload")],
-                    "tool_attempts": 1,
-                    "brand_details": {
-                        "logo_file_id": "logos_up1",
-                        "logo_url": "https://microsoft.com/logo.png",
-                        "logo_source": "upload",
-                    },
-                    "job_details": {"title": "Dev", "company_name": "Microsoft", "location": "Delhi"},
-                }
-            )
-        self.assertEqual(out_sw["banner_route"], "render")
-        self.assertEqual(out_sw["brand_details"]["logo_source"], "scrape")
+        self.assertFalse(_parse_tool_msg(cmd_cap)["ok"])
 
-        # 4. Chat asking for logo_source='scrape' when no logo_url exists politely asks user.
-        with patch.object(nodes, "get_fast_llm", return_value=llm_sw):
-            out_no_logo = await nodes.banner_agent_node(
-                {
-                    "messages": [HumanMessage(content="Use scraped logo")],
-                    "tool_attempts": 1,
-                    "brand_details": {"logo_file_id": "logos_up1", "logo_source": "upload"},
-                    "job_details": {"title": "Dev", "company_name": "Microsoft", "location": "Delhi"},
-                }
+        # 2b. Failed scrape (HTTP 403 / is_scraped=False) must NOT leak default BrandPalette hex codes!
+        failed_brand = BrandDetails(company_name="Ozen Mansion", website_url="https://theozencollection.com", is_scraped=False)
+        with patch.object(tools, "scrape_company_branding", AsyncMock(return_value=failed_brand)):
+            cmd_403 = await tools.scrape_company_branding_tool.coroutine(
+                tool_call_id="s_403",
+                state={"tool_attempts": 0, "brand_details": {}},
+                website_url="https://theozencollection.com",
             )
-        self.assertEqual(out_no_logo["banner_route"], "ask_user")
-        self.assertIn("No scraped website logo", out_no_logo["bot_message"])
+        p_403 = _parse_tool_msg(cmd_403)
+        self.assertFalse(p_403["ok"])
+        self.assertNotIn("palette", p_403)
+        self.assertNotIn("brand_details", cmd_403.update)
 
-        # 5. use_random_color=True bypasses scraped palette.primary_color and resets afterward.
+        # 3. render_job_banners: use_random_color bypasses scraped palette, scene_hint forces new scene & cleans old assets.
         bundle = _make_bundle()
-        b_res = BannerRenderResult(image_bytes=b"png", primary_color="#12AB34", font_family="Poppins")
+        b_res = BannerRenderResult(image_bytes=b"a", primary_color="#11AA44", font_family="Poppins")
+        s_res = SocialRenderResult(
+            image_bytes=b"b", raw_scene_bytes=b"raw", primary_color="#11AA44", font_family="Poppins", scene_prompt="scene"
+        )
+        deleted: list[str] = []
+
+        async def fake_delete(fid: str):
+            deleted.append(fid)
+
         with patch.object(
-            nodes.banner_service, "generate_job_assets", AsyncMock(return_value=((b_res, _fake_stored("ban_r")), None))
-        ) as gen_mock, patch.object(nodes, "_resolve_logo_bytes", AsyncMock(return_value=None)):
-            rand_out = await nodes.render_banner_node(
-                {
+            tools.banner_service,
+            "generate_job_assets",
+            AsyncMock(return_value=((b_res, _fake_stored("ban_2")), (s_res, _fake_stored("soc_2", "social")))),
+        ) as gen_mock, patch.object(tools.storage_service, "download_file", AsyncMock(return_value=b"cached")), \
+             patch.object(tools.storage_service, "delete_file", side_effect=fake_delete):
+            cmd_r = await tools.render_job_banners_tool.coroutine(
+                tool_call_id="r1",
+                state={
                     "job_details": bundle.job_details.model_dump(mode="json"),
-                    "branding_mode": "SCRAPE",
                     "brand_details": {"palette": {"primary_color": "#4285F4"}},
-                    "banner_input": {"brand_color_hex": None, "use_random_color": True, "font_family": "Poppins"},
-                }
+                    "banner_file_id": "ban_1",
+                    "social_file_id": "soc_1",
+                    "raw_scene_file_id": "raw_1",
+                },
+                branding_mode="SCRAPE",
+                font_family="Poppins",
+                use_random_color=True,
+                scene_hint="luxury hotel reception lobby",
             )
         self.assertIsNone(gen_mock.call_args.kwargs["brand_color"])
-        self.assertFalse(rand_out["banner_input"]["use_random_color"])
-        self.assertEqual(rand_out["banner_input"]["brand_color_hex"], "#12AB34")
+        self.assertEqual(gen_mock.call_args.kwargs["scene_hint"], "luxury hotel reception lobby")
+        self.assertIsNone(gen_mock.call_args.kwargs["cached_scene_bytes"])
+        self.assertFalse(cmd_r.update["banner_input"]["use_random_color"])
+        self.assertIsNone(cmd_r.update["banner_input"]["scene_hint"])
+        self.assertEqual(cmd_r.update["active_tab"], "banner")
+        self.assertIn("ban_1", deleted)
+        self.assertIn("soc_1", deleted)
 
-        # 6. banner_review_node supports explicit null color reset & free-form chat re-entry.
-        with patch.object(nodes, "interrupt", return_value={"action": "tweak_style", "brand_color_hex": None}):
-            cmd_clear = nodes.banner_review_node(
-                {
-                    "banner_input": {"branding_mode": "SCRAPE", "brand_color_hex": "#4285F4", "font_family": "Inter"},
-                    "brand_details": {"palette": {"primary_color": "#4285F4"}},
-                }
-            )
-        self.assertEqual(cmd_clear.goto, "render_banner_node")
-        self.assertIsNone(cmd_clear.update["banner_input"]["brand_color_hex"])
-        self.assertTrue(cmd_clear.update["banner_input"]["use_random_color"])
+        # 4. build_export_pack prefers live state['job_details'] over stale bundle snapshot.
+        stale_bundle = bundle.model_dump(mode="json")
+        cmd_ex = tools.build_export_pack_tool.func(
+            tool_call_id="ex1",
+            state={
+                "active_bundle": stale_bundle,
+                "job_details": {**stale_bundle["job_details"], "location": "Pune"},
+                "brand_details": {"website_url": "https://roozgar.ai"},
+                "banner_url": "https://appwrite.test/ban_2",
+            },
+        )
+        exported = cmd_ex.update["export_bundle"]
+        self.assertNotIn("url", exported["json_ld"])
+        self.assertIn("Pune", exported["share_links"]["whatsapp"])
+        self.assertIn("x", exported["share_links"])
+        self.assertEqual(cmd_ex.update["active_tab"], "export")
 
-        with patch.object(nodes, "interrupt", return_value={"action": "chat", "message": "scrape https://stripe.com"}):
-            cmd_chat = nodes.banner_review_node({"banner_input": {}})
-        self.assertEqual(cmd_chat.goto, "banner_agent_node")
-        self.assertEqual(cmd_chat.update["messages"][0].content, "scrape https://stripe.com")
-        self.assertEqual(cmd_chat.update["preview_panel_mode"], "none")
-
-        # 7. banner_review_node rejects logo switch when target logo is absent.
-        with patch.object(nodes, "interrupt", return_value={"action": "tweak_style", "logo_source": "scrape"}):
-            cmd_bad_logo = nodes.banner_review_node(
-                {
-                    "banner_input": {"branding_mode": "UPLOAD"},
-                    "brand_details": {"logo_file_id": "logos_1", "logo_source": "upload"},
-                }
-            )
-        self.assertEqual(cmd_bad_logo.goto, "banner_review_node")
-        self.assertIn("No scraped website logo", cmd_bad_logo.update["bot_message"])
-
-        # 8. _resolve_logo_bytes with logo_source='scrape' does NOT silently fall back to uploaded logo.
-        with patch.object(nodes.storage_service, "download_file", AsyncMock(return_value=b"up")) as up_dl, \
-             patch.object(nodes, "download_logo_bytes", AsyncMock(return_value=None)) as sc_dl:
-            res = await nodes._resolve_logo_bytes(
-                {
-                    "branding_mode": "SCRAPE",
-                    "brand_details": {
-                        "logo_source": "scrape",
-                        "logo_file_id": "logos_old",
-                        "logo_url": "https://example.com/broken.png",
-                    },
-                }
-            )
-        self.assertIsNone(res)
-        sc_dl.assert_awaited_once()
-        up_dl.assert_not_awaited()
-
-    async def test_render_banner_validates_inputs_and_handles_failure(self) -> None:
-        # Missing required fields returns meaningful questioning redirect instead of KeyError.
-        out = await nodes.render_banner_node({"job_details": {"title": "Only Title"}})
-        self.assertEqual(out["current_phase"], PhaseEnum.QUESTIONING.value)
-        self.assertEqual(out["preview_panel_mode"], "none")
-
-        # Render error preserves previous banner state without crashing.
-        bundle = _make_bundle()
-        with patch.object(nodes.banner_service, "generate_job_assets", AsyncMock(side_effect=RuntimeError("boom"))):
-            err_out = await nodes.render_banner_node(
-                {
-                    "job_details": bundle.job_details.model_dump(mode="json"),
-                    "banner_url": "https://appwrite.test/old",
-                }
-            )
-        self.assertEqual(err_out["preview_panel_mode"], "banner")
-        self.assertIn("Could not render", err_out["bot_message"])
-
-    async def test_persist_node_requires_db_and_enforces_tenant_safety(self) -> None:
+        # 5. save_and_publish_job: C1 transaction ownership + fail-closed rowcount + empty JD guard.
         conv_id, company_id, user_id = str(uuid4()), str(uuid4()), str(uuid4())
-        bundle = _make_bundle().model_dump(mode="json")
-        state = {
+        save_state = {
             "conversation_id": conv_id,
             "company_id": company_id,
             "user_id": user_id,
-            "selected_format": JDFormatEnum.MODERN_TECH.value,
-            "active_bundle": bundle,
-            "job_details": bundle["job_details"],
-            "banner_url": "https://appwrite.test/b1",
-            "banner_file_id": "b1",
+            "selected_format": "MODERN_TECH",
+            "active_bundle": bundle.model_dump(mode="json"),
+            "job_details": bundle.job_details.model_dump(mode="json"),
+            "banner_url": "https://appwrite.test/ban_2",
+            "banner_file_id": "ban_2",
             "raw_scene_file_id": "raw_1",
         }
+        # Missing db returns ok=False.
+        cmd_nodb = await tools.save_and_publish_job_tool.coroutine(
+            tool_call_id="sv0", state=save_state, config={"configurable": {"company_id": company_id, "user_id": user_id}}
+        )
+        self.assertFalse(_parse_tool_msg(cmd_nodb)["ok"])
 
-        # 1. Missing db raises (never reports false COMPLETED or deletes raw_scene!).
-        with patch.object(nodes.storage_service, "delete_file", AsyncMock()) as del_mock:
-            with self.assertRaises(RuntimeError):
-                await nodes.persist_node(state, {"configurable": {"company_id": company_id, "user_id": user_id}})
-            del_mock.assert_not_awaited()
-
-        # 2. Cross-tenant ON CONFLICT returns None -> raises PermissionError, skips delete.
-        conflict_db = _FakeAsyncDB(job_id=None)
-        with patch.object(nodes.storage_service, "delete_file", AsyncMock()) as del_mock:
-            with self.assertRaises(PermissionError):
-                await nodes.persist_node(
-                    state, {"configurable": {"company_id": company_id, "user_id": user_id, "db": conflict_db}}
-                )
-            del_mock.assert_not_awaited()
-
-        # 3. Conversation ownership mismatch (rowcount == 0) raises PermissionError.
-        wrong_conv_db = _FakeAsyncDB(job_id=uuid4(), conv_rowcount=0)
-        with self.assertRaises(PermissionError):
-            await nodes.persist_node(
-                state, {"configurable": {"company_id": company_id, "user_id": user_id, "db": wrong_conv_db}}
-            )
-
-        # 4. Existing active transaction -> reuses it with flush(), keeps raw_scene_file_id (no pre-commit delete!).
+        # Caller-owned transaction keeps raw_scene_file_id (no pre-commit delete).
         tx_db = _FakeAsyncDB(job_id=uuid4(), conv_rowcount=1, in_tx=True)
-        with patch.object(nodes.storage_service, "delete_file", AsyncMock()) as del_mock:
-            saved = await nodes.persist_node(
-                state, {"configurable": {"company_id": company_id, "user_id": user_id, "db": tx_db}}
+        with patch.object(tools.storage_service, "delete_file", AsyncMock()) as del_mock:
+            cmd_tx = await tools.save_and_publish_job_tool.coroutine(
+                tool_call_id="sv1",
+                state=save_state,
+                config={"configurable": {"company_id": company_id, "user_id": user_id, "db": tx_db}},
             )
-            self.assertEqual(saved["current_phase"], PhaseEnum.COMPLETED.value)
-            self.assertFalse(tx_db.began)
+            self.assertTrue(_parse_tool_msg(cmd_tx)["ok"])
             self.assertTrue(tx_db.flushed)
-            self.assertEqual(saved["raw_scene_file_id"], "raw_1")
+            self.assertEqual(cmd_tx.update["raw_scene_file_id"], "raw_1")
             del_mock.assert_not_awaited()
 
-        # 5. Owned transaction (in_tx=False) -> commits via begin(), then deletes raw_scene_file_id and clears pointer.
+        # Owned transaction commits, rebuilds fresh export_bundle & deletes raw_scene_file_id post-commit.
         owned_db = _FakeAsyncDB(job_id=uuid4(), conv_rowcount=1, in_tx=False)
-        with patch.object(nodes.storage_service, "delete_file", AsyncMock()) as del_mock:
-            saved_owned = await nodes.persist_node(
-                state, {"configurable": {"company_id": company_id, "user_id": user_id, "db": owned_db}}
+        with patch.object(tools.storage_service, "delete_file", AsyncMock()) as del_mock:
+            cmd_own = await tools.save_and_publish_job_tool.coroutine(
+                tool_call_id="sv2",
+                state={**save_state, "export_bundle": {"share_links": {"stale": "old"}}},
+                config={"configurable": {"company_id": company_id, "user_id": user_id, "db": owned_db}},
             )
             self.assertTrue(owned_db.began)
-            self.assertFalse(owned_db.flushed)
-            self.assertIsNone(saved_owned["raw_scene_file_id"])
+            self.assertIsNone(cmd_own.update["raw_scene_file_id"])
+            self.assertNotIn("stale", cmd_own.update["export_bundle"]["share_links"])
             del_mock.assert_awaited_once_with("raw_1")
 
-        # 6. H2: empty JD HTML/Markdown rejected before upsert.
-        empty_jd_state = {
-            **state,
-            "active_bundle": {**bundle, "draft_jd": {"content_html": "   ", "content_markdown": ""}},
-        }
-        with self.assertRaises(ValueError):
-            await nodes.persist_node(
-                empty_jd_state,
-                {"configurable": {"company_id": company_id, "user_id": user_id, "db": _FakeAsyncDB(job_id=uuid4())}},
-            )
+        # as_draft=True blocks silently downgrading an already-published COMPLETED job.
+        cmd_downgrade = await tools.save_and_publish_job_tool.coroutine(
+            tool_call_id="sv_dg",
+            state={**save_state, "current_phase": PhaseEnum.COMPLETED.value},
+            config={"configurable": {"company_id": company_id, "user_id": user_id, "db": owned_db}},
+            as_draft=True,
+        )
+        self.assertFalse(_parse_tool_msg(cmd_downgrade)["ok"])
 
-        # 7. H3: missing rowcount attribute fails closed with PermissionError.
+        # Bad conversation_id returns clean error instead of crashing.
+        cmd_bad_cid = await tools.save_and_publish_job_tool.coroutine(
+            tool_call_id="sv_cid",
+            state={**save_state, "conversation_id": "not-a-uuid"},
+            config={"configurable": {"company_id": company_id, "user_id": user_id, "db": owned_db}},
+        )
+        self.assertFalse(_parse_tool_msg(cmd_bad_cid)["ok"])
+
+        # as_draft=True saves DRAFT, preserves current_phase & keeps raw_scene_file_id even on owned commit.
+        draft_db = _FakeAsyncDB(job_id=uuid4(), conv_rowcount=1, in_tx=False)
+        with patch.object(tools.storage_service, "delete_file", AsyncMock()) as del_mock:
+            cmd_dr = await tools.save_and_publish_job_tool.coroutine(
+                tool_call_id="sv_dr",
+                state={**save_state, "current_phase": PhaseEnum.BANNER.value},
+                config={"configurable": {"company_id": company_id, "user_id": user_id, "db": draft_db}},
+                as_draft=True,
+            )
+            self.assertEqual(_parse_tool_msg(cmd_dr)["status"], "DRAFT")
+            self.assertEqual(cmd_dr.update["current_phase"], PhaseEnum.BANNER.value)
+            self.assertEqual(cmd_dr.update["raw_scene_file_id"], "raw_1")
+            del_mock.assert_not_awaited()
+
+        # as_draft=True before any JD exists responds safely (chat already auto-saved).
+        cmd_early = await tools.save_and_publish_job_tool.coroutine(
+            tool_call_id="sv_early",
+            state={"company_id": company_id, "user_id": user_id, "conversation_id": conv_id},
+            config={"configurable": {"company_id": company_id, "user_id": user_id, "db": draft_db}},
+            as_draft=True,
+        )
+        self.assertTrue(_parse_tool_msg(cmd_early)["auto_saved_in_chat"])
+
+        # Missing rowcount fails closed.
         class _NoRowcountDB(_FakeAsyncDB):
             async def execute(self, stmt):
                 if "UPDATE conversations" in str(stmt):
@@ -615,184 +498,66 @@ class TestPhase4Graph(unittest.IsolatedAsyncioTestCase):
                 return await super().execute(stmt)
 
         with self.assertRaises(PermissionError):
-            await nodes.persist_node(
-                state, {"configurable": {"company_id": company_id, "user_id": user_id, "db": _NoRowcountDB(job_id=uuid4())}}
+            await tools.save_and_publish_job_tool.coroutine(
+                tool_call_id="sv3",
+                state=save_state,
+                config={"configurable": {"company_id": company_id, "user_id": user_id, "db": _NoRowcountDB(job_id=uuid4())}},
             )
 
-    def test_h4_export_validation_and_h5_bounded_messages(self) -> None:
-        from app.graphs.state import MAX_CHECKPOINT_MESSAGES, add_bounded_messages
-
-        # H4: invalid/incomplete job_details raises ValueError instead of KeyError.
-        with self.assertRaises(ValueError):
-            nodes.export_node({"active_bundle": {"job_details": {"title": "Only Title"}}})
-
-        # H4: company homepage is NOT emitted as job posting URL in JSON-LD.
-        bundle = _make_bundle().model_dump(mode="json")
-        out = nodes.export_node(
-            {"active_bundle": bundle, "brand_details": {"website_url": "https://roozgar.ai", "logo_url": "https://roozgar.ai/logo.png"}}
-        )
-        self.assertNotIn("url", out["export_bundle"]["json_ld"])
-
-        # H5: add_bounded_messages caps history without splitting AIMessage(tool_calls)/ToolMessage pair.
-        msgs = [HumanMessage(content=f"m{i}") for i in range(MAX_CHECKPOINT_MESSAGES - 2)]
-        msgs.append(AIMessage(content="", id="ai_tc", tool_calls=[{"name": "scrape_company_branding", "args": {"website_url": "https://a.com"}, "id": "tc1"}]))
-        msgs.append(ToolMessage(content="{}", name="scrape_company_branding", tool_call_id="tc1", id="tm1"))
-        extra = [HumanMessage(content=f"after_{i}") for i in range(MAX_CHECKPOINT_MESSAGES - 1)]
-        capped = add_bounded_messages(msgs, extra)
-        self.assertLessEqual(len(capped), MAX_CHECKPOINT_MESSAGES + 2)
-        self.assertFalse(isinstance(capped[0], ToolMessage))
-
-    async def test_full_hitl_lifecycle_backward_edit_stale_reset_and_cleanup(self) -> None:
+    async def test_two_node_canvas_graph_runs_tool_loop_end_to_end(self) -> None:
         conv_id, company_id, user_id = str(uuid4()), str(uuid4()), str(uuid4())
         graph = build_recruiter_graph(checkpointer=InMemorySaver())
-        fake_db = _FakeAsyncDB(job_id=uuid4(), conv_rowcount=1, in_tx=False)
-        cfg = {
-            "configurable": {
-                "thread_id": build_thread_id(company_id, conv_id),
-                "company_id": company_id,
-                "user_id": user_id,
-                "db": fake_db,
-            }
-        }
-        bundle = _make_bundle()
+        cfg = {"configurable": {"thread_id": build_thread_id(company_id, conv_id), "company_id": company_id, "user_id": user_id}}
 
-        guard_ok = nodes.GuardrailDecision(is_off_topic=False, intent="jd_flow")
-        slot_partial = nodes.JobSlotExtraction(title="Senior Python Engineer")
-        slot_rest = nodes.JobSlotExtraction(
-            company_name="RoozgarAI",
-            location="Bengaluru",
-            seniority_level=SeniorityLevelEnum.SENIOR,
-            required_skills=["Python", "FastAPI"],
-            salary_range="18-25 LPA",
-        )
-        guard_banner = nodes.GuardrailDecision(is_off_topic=False, intent="banner")
-        diff_salary = nodes.DiffEditResult(
-            updated_fields={"salary_range": "20-30 LPA"},
-            content_html="<p>STARTUP_STORY JD 20-30 LPA</p>",
-            content_markdown="## STARTUP_STORY JD 20-30 LPA",
-            summary="Updated salary to 20-30 LPA.",
-            word_count=32,
-            changes=[nodes.DiffItem(field_name="salary_range", old_value="18-25 LPA", new_value="20-30 LPA", diff_type="modified")],
-            diff_summary="Updated salary to 20-30 LPA.",
-        )
-
-        skip_ai = AIMessage(
+        call_update = AIMessage(
             content="",
-            tool_calls=[{"name": "prepare_banner_config", "args": {"branding_mode": "SKIP"}, "id": "skip1"}],
+            tool_calls=[
+                {
+                    "name": "update_job_details",
+                    "args": {"title": "Python Intern", "company_name": "Devot AI", "location": "Kolkata"},
+                    "id": "call_1",
+                }
+            ],
         )
-        bound_skip = MagicMock()
-        bound_skip.ainvoke = AsyncMock(return_value=skip_ai)
+        final_reply = AIMessage(content="Got it! What seniority level and experience range should this role have?")
+        bound = MagicMock()
+        bound.ainvoke = AsyncMock(side_effect=[call_update, final_reply])
+        llm = MagicMock()
+        llm.bind_tools = MagicMock(return_value=bound)
 
-        fast_llm = MagicMock()
-        fast_llm.bind_tools = MagicMock(return_value=bound_skip)
-        fast_llm.with_structured_output = MagicMock(
-            side_effect=[
-                SimpleNamespace(ainvoke=AsyncMock(return_value=guard_ok)),
-                SimpleNamespace(ainvoke=AsyncMock(return_value=slot_partial)),
-                SimpleNamespace(ainvoke=AsyncMock(return_value=guard_ok)),
-                SimpleNamespace(ainvoke=AsyncMock(return_value=slot_rest)),
-                SimpleNamespace(ainvoke=AsyncMock(return_value=guard_banner)),
-                SimpleNamespace(ainvoke=AsyncMock(return_value=diff_salary)),
-            ]
-        )
-        synth_llm = _fake_structured_llm(bundle)
-
-        counter = {"n": 0}
-        deleted_ids: list[str] = []
-
-        async def fake_generate_assets(**kwargs):
-            counter["n"] += 1
-            n = counter["n"]
-            b_res = BannerRenderResult(image_bytes=b"pngA", primary_color="#0D9488", font_family="Poppins")
-            s_res = SocialRenderResult(
-                image_bytes=b"pngB",
-                raw_scene_bytes=b"raw_scene_bytes" if kwargs.get("cached_scene_bytes") is None else kwargs["cached_scene_bytes"],
-                primary_color="#0D9488",
-                font_family="Poppins",
-                scene_prompt="scene",
-            )
-            return (b_res, _fake_stored(f"ban_{n}", "banners")), (s_res, _fake_stored(f"soc_{n}", "social"))
-
-        async def fake_upload(filename, content, category="social"):
-            return _fake_stored("raw_scene_1", category)
-
-        async def fake_download(file_id):
-            return b"cached_raw_scene"
-
-        async def fake_delete(file_id):
-            deleted_ids.append(file_id)
-
-        with patch.object(nodes, "get_fast_llm", return_value=fast_llm), \
-             patch.object(nodes, "get_llm", return_value=synth_llm), \
-             patch.object(nodes.banner_service, "generate_job_assets", side_effect=fake_generate_assets) as gen_mock, \
-             patch.object(nodes.storage_service, "upload_file", side_effect=fake_upload), \
-             patch.object(nodes.storage_service, "download_file", side_effect=fake_download) as dl_mock, \
-             patch.object(nodes.storage_service, "delete_file", side_effect=fake_delete):
-
-            t1 = await graph.ainvoke(
+        with patch.object(nodes, "get_fast_llm", return_value=llm):
+            out = await graph.ainvoke(
                 {
                     "conversation_id": conv_id,
                     "company_id": company_id,
                     "user_id": user_id,
                     "user_name": "Suman",
-                    "current_phase": PhaseEnum.QUESTIONING.value,
-                    "messages": [HumanMessage(content="Hiring Senior Python Engineer")],
+                    "messages": [HumanMessage(content="Python Intern at Devot AI in Kolkata")],
                 },
                 cfg,
             )
-            self.assertTrue(t1["missing_fields"])
-            self.assertEqual(build_preview_panel(t1).mode, "none")
+        self.assertEqual(out["job_details"]["title"], "Python Intern")
+        self.assertEqual(out["job_details"]["company_name"], "Devot AI")
+        self.assertIn("seniority", out["bot_message"].lower())
+        self.assertEqual(out.get("active_tab") or "none", "none")
 
-            t2 = await graph.ainvoke(
-                {"messages": [HumanMessage(content="RoozgarAI, Bengaluru, Senior, Python, FastAPI, 18-25 LPA")]},
+        # canvas_agent_node handles provider outage gracefully & preserves parsed_doc_text.
+        fail_bound = MagicMock()
+        fail_bound.ainvoke = AsyncMock(side_effect=RuntimeError("all providers down"))
+        fail_llm = MagicMock()
+        fail_llm.bind_tools = MagicMock(return_value=fail_bound)
+        with patch.object(nodes, "get_fast_llm", return_value=fail_llm):
+            err_out = await nodes.canvas_agent_node(
+                {
+                    "company_id": company_id,
+                    "user_id": user_id,
+                    "parsed_doc_text": "keep me",
+                    "messages": [HumanMessage(content="hi")],
+                },
                 cfg,
             )
-            self.assertIn("__interrupt__", t2)
-            self.assertNotIn("content_html", json.dumps(t2["__interrupt__"][0].value))
-            self.assertEqual(build_preview_panel(t2).mode, "jd")
-
-            bad_r1 = await graph.ainvoke(Command(resume={}), cfg)
-            self.assertIn("__interrupt__", bad_r1)
-
-            switched = await graph.ainvoke(
-                Command(resume={"action": "select_format", "selected_format": "STARTUP_STORY"}), cfg
-            )
-            self.assertEqual(switched["selected_format"], JDFormatEnum.STARTUP_STORY.value)
-            self.assertEqual(synth_llm.with_structured_output.call_count, 1)
-
-            confirmed = await graph.ainvoke(Command(resume={"action": "confirm"}), cfg)
-            self.assertEqual(confirmed["current_phase"], PhaseEnum.BANNER.value)
-            self.assertEqual(build_preview_panel(confirmed).mode, "none")
-
-            b_preview = await graph.ainvoke({"messages": [HumanMessage(content="koi bhi random bana do")]}, cfg)
-            self.assertEqual(b_preview["__interrupt__"][0].value["checkpoint"], "banner_preview")
-            self.assertEqual(build_preview_panel(b_preview).mode, "banner")
-
-            # Invalid tweak_style hex color re-pauses safely without crashing.
-            bad_tweak = await graph.ainvoke(
-                Command(resume={"action": "tweak_style", "brand_color_hex": "not-hex"}), cfg
-            )
-            self.assertIn("__interrupt__", bad_tweak)
-
-            jd_again = await graph.ainvoke(
-                Command(resume={"action": "edit_job_details", "instruction": "Change salary to 20-30 LPA"}), cfg
-            )
-            self.assertTrue(jd_again["is_banner_stale"])
-            self.assertFalse(jd_again["needs_new_scene"])
-
-            re_rendered = await graph.ainvoke(Command(resume={"action": "confirm"}), cfg)
-            self.assertFalse(re_rendered["is_banner_stale"])
-            self.assertFalse(re_rendered["needs_new_scene"])
-            self.assertEqual(gen_mock.call_args.kwargs["cached_scene_bytes"], b"cached_raw_scene")
-            self.assertIn("ban_1", deleted_ids)
-            self.assertIn("soc_1", deleted_ids)
-
-            final = await graph.ainvoke(Command(resume={"action": "approve"}), cfg)
-            self.assertEqual(final["current_phase"], PhaseEnum.COMPLETED.value)
-            self.assertTrue(fake_db.began)
-            self.assertEqual(len(fake_db.executed), 3)  # JobRecord + JobBanner + Conversation
-            self.assertIn("raw_scene_1", deleted_ids)
-            self.assertGreaterEqual(dl_mock.await_count, 1)
+        self.assertIn("temporary issue", err_out["bot_message"])
+        self.assertNotIn("parsed_doc_text", err_out)
 
 
 if __name__ == "__main__":

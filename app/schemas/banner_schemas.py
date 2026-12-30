@@ -72,6 +72,11 @@ class BannerToolInput(BaseModel):
         default=False,
         description="True only when job role/location changed or user explicitly asked for a new background image.",
     )
+    scene_hint: str | None = Field(
+        default=None,
+        max_length=250,
+        description="Optional visual direction from recruiter when requesting/changing the background photo (e.g. 'luxury hotel reception lobby').",
+    )
 
 
 class BannerResponse(BaseResponseSchema):
